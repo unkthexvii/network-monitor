@@ -41,11 +41,38 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 import uvicorn
 
-import logging.handlers
 import time
+from core.log_handlers import RewritingFileHandler
+
+# App start time (used by /api/diag/health; time.monotonic() reports OS uptime on Windows)
+APP_START_TIME = time.time()
 
 # Ensure logs directory exists
-os.makedirs(os.path.join(APP_DIR, "logs"), exist_ok=True)
+LOGS_DIR = os.path.join(APP_DIR, "logs")
+os.makedirs(LOGS_DIR, exist_ok=True)
+
+
+def _remove_old_rotated_logs(logs_dir):
+    """Delete legacy numbered log backups left by older versions.
+
+    Logs now use a single file per type (truncated/rewritten in place), so
+    app.log.1..5 and snmp_failures.log.1..3 are obsolete.
+    """
+    prefixes = ("app.log.", "snmp_failures.log.")
+    try:
+        for name in os.listdir(logs_dir):
+            for prefix in prefixes:
+                if name.startswith(prefix) and name[len(prefix):].isdigit():
+                    try:
+                        os.remove(os.path.join(logs_dir, name))
+                    except OSError:
+                        pass
+                    break
+    except OSError:
+        pass
+
+
+_remove_old_rotated_logs(LOGS_DIR)
 
 # Configure structured logging for the entire application
 log_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
@@ -54,9 +81,9 @@ log_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(messa
 console_handler = logging.StreamHandler()
 console_handler.setFormatter(log_formatter)
 
-# Rotating File Handler (10MB max, keep 5 backups)
-file_handler = logging.handlers.RotatingFileHandler(
-    os.path.join(APP_DIR, "logs", "app.log"), maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
+# Single-file handlers: rewritten/truncated in place, never rotated to .1/.2 files
+file_handler = RewritingFileHandler(
+    os.path.join(LOGS_DIR, "app.log"), maxBytes=10 * 1024 * 1024, encoding="utf-8"
 )
 file_handler.setFormatter(log_formatter)
 
@@ -75,9 +102,9 @@ logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
 logging.getLogger("apscheduler.executors.default").setLevel(logging.WARNING)
 logging.getLogger("apscheduler.scheduler").setLevel(logging.WARNING)
 
-# Dedicated SNMP failure log (ERROR level only)
-snmp_handler = logging.handlers.RotatingFileHandler(
-    os.path.join(APP_DIR, "logs", "snmp_failures.log"), maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+# Dedicated SNMP failure log (ERROR level only, single file rewritten in place)
+snmp_handler = RewritingFileHandler(
+    os.path.join(LOGS_DIR, "snmp_failures.log"), maxBytes=5 * 1024 * 1024, encoding="utf-8"
 )
 snmp_handler.setFormatter(log_formatter)
 snmp_handler.setLevel(logging.ERROR)
@@ -399,16 +426,24 @@ async def diag_health():
     db_size = os.path.getsize(db_path) if os.path.exists(db_path) else 0
     wal_path = db_path + "-wal"
     wal_size = os.path.getsize(wal_path) if os.path.exists(wal_path) else 0
+    try:
+        disk_free = shutil.disk_usage(os.path.dirname(os.path.abspath(db_path)) or ".").free
+    except Exception:
+        disk_free = 0
+    from core.scheduler import get_last_integrity_result
+    integrity = get_last_integrity_result()
 
     return {
-        "uptime_seconds": time.monotonic(),
+        "uptime_seconds": round(time.time() - APP_START_TIME, 1),
         "rss_mb": round(mem.rss / 1024 / 1024, 1),
         "vms_mb": round(mem.vms / 1024 / 1024, 1),
         "db_size_mb": round(db_size / 1024 / 1024, 1),
         "wal_size_mb": round(wal_size / 1024 / 1024, 1),
+        "disk_free_mb": round(disk_free / 1024 / 1024, 1),
         "sse_clients": len(_clients),
         "ping_buffer_devices": len(ping_buffer._data),
         "gc_objects": len(gc.get_objects()),
+        "integrity": integrity,
     }
 
 
@@ -513,6 +548,12 @@ async def diag_cleanup(request: Request):
     diag = {"db_path": db_path, "exists": os.path.exists(db_path)}
     if os.path.exists(db_path):
         async with aiosqlite.connect(db_path) as db:
+            # Surface structural corruption early; the count/min/max queries
+            # below can be satisfied from a covering index even when the
+            # minute_stats table b-tree itself is damaged.
+            async with db.execute("PRAGMA quick_check(20)") as c:
+                check_rows = [row[0] for row in await c.fetchall()]
+            diag["integrity"] = "ok" if check_rows == ["ok"] else check_rows
             async with db.execute("SELECT COUNT(*) FROM minute_stats") as c:
                 diag["total_rows"] = (await c.fetchone())[0]
             async with db.execute("SELECT MIN(minute), MAX(minute) FROM minute_stats") as c:
@@ -520,10 +561,9 @@ async def diag_cleanup(request: Request):
                 diag["min_minute"] = str(row[0]) if row else None
                 diag["max_minute"] = str(row[1]) if row else None
 
-            from core.config import MINUTE_STAT_RETENTION_DAYS
-            from datetime import datetime, timezone, timedelta
-            cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=MINUTE_STAT_RETENTION_DAYS)
-            cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S")
+            from core.scheduler import compute_retention_cutoffs
+            cutoff_minute, _cutoff_event = compute_retention_cutoffs()
+            cutoff_str = cutoff_minute.strftime("%Y-%m-%d %H:%M:%S")
             diag["cutoff"] = cutoff_str
 
             async with db.execute("SELECT MIN(strftime('%Y-%m', minute)) FROM minute_stats WHERE minute < ?", (cutoff_str,)) as c:
@@ -575,6 +615,17 @@ async def diag_vacuum(request: Request):
         try:
             await vacuum_db()
             diag["vacuum"] = "completed"
+            # Refresh page/file stats after a successful VACUUM.
+            if os.path.exists(db_path):
+                async with aiosqlite.connect(db_path) as db:
+                    async with db.execute("PRAGMA page_count") as c:
+                        diag["page_count"] = (await c.fetchone())[0]
+                    async with db.execute("PRAGMA freelist_count") as c:
+                        diag["freelist_pages"] = (await c.fetchone())[0]
+                diag["wasted_mb"] = round(diag["freelist_pages"] * diag["page_size"] / 1024 / 1024, 1)
+                diag["db_size_mb"] = round(os.path.getsize(db_path) / 1024 / 1024, 1)
+                wal_path = db_path + "-wal"
+                diag["wal_size_mb"] = round(os.path.getsize(wal_path) / 1024 / 1024, 1) if os.path.exists(wal_path) else 0
         except Exception as e:
             diag["vacuum"] = f"error: {e}"
         return diag
@@ -648,7 +699,46 @@ def force_kill_port(port=8000):
 
 import ctypes
 
+
+def _run_cli_maintenance(command: str) -> int:
+    """Offline maintenance commands (run while the server app is stopped).
+
+    ``NetworkMonitor_Win7.exe --vacuum``  physically compact the database.
+    ``NetworkMonitor_Win7.exe --backup``  create a safe online copy in backups/.
+
+    Results are written to logs/maintenance.log (overwritten each run).
+    """
+    import json
+    from core.scheduler import vacuum_db, backup_database
+
+    out = {"command": command}
+    code = 0
+    try:
+        if command == "--vacuum":
+            out.update(asyncio.run(vacuum_db()))
+            out["vacuum"] = "completed"
+        elif command == "--backup":
+            out.update(asyncio.run(backup_database()))
+            out["backup"] = "completed"
+    except Exception as e:
+        out[command.lstrip("-")] = f"error: {e}"
+        code = 1
+    log_path = os.path.join(LOGS_DIR, "maintenance.log")
+    try:
+        with open(log_path, "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=2)
+    except Exception:
+        pass
+    try:
+        print(json.dumps(out, indent=2))
+    except Exception:
+        pass
+    return code
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ("--vacuum", "--backup"):
+        sys.exit(_run_cli_maintenance(sys.argv[1]))
     try:
         # Enforce Administrator privileges on Windows
         if os.name == 'nt':
@@ -657,7 +747,8 @@ if __name__ == "__main__":
             except Exception:
                 is_admin = False
                 
-            if not is_admin:
+            skip_admin_check = os.getenv("MONITOR_SKIP_ADMIN_CHECK", "").lower() in ("1", "true", "yes")
+            if not is_admin and not skip_admin_check:
                 logger.error("CRITICAL ERROR: Administrator privileges required.")
                 print("\n[!] CRITICAL ERROR: You must run this as Administrator for network scanning to work!")
                 print("[!] Please right-click and select 'Run as Administrator'.\n")

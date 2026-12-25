@@ -111,6 +111,8 @@ All settings are in `core/config.py`. Override via environment variables:
 | `MONITOR_PING_INTERVAL` | `0.2` | Seconds between ICMP pings |
 | `MONITOR_STAT_RETENTION_DAYS` | `7` | Minute stats retention (days) |
 | `MONITOR_EVENT_RETENTION_DAYS` | `90` | Alert history retention (days) |
+| `MONITOR_ARCHIVE_RETENTION_MONTHS` | `3` | Calendar months of archive DBs to keep (`0` = keep forever) |
+| `MONITOR_BACKUP_KEEP` | `7` | Number of automatic pre-cleanup backups to keep |
 | `MONITOR_DATABASE_URL` | `sqlite+aiosqlite:///monitor.db` | Database path |
 | `MONITOR_DB_POOL_SIZE` | `3` | Connection pool size (SQLite WAL allows concurrent reads) |
 | `MONITOR_CACHE_TTL` | `60` | Dashboard/report cache TTL (seconds) |
@@ -126,14 +128,14 @@ Diagnostic endpoints accessible without authentication from any machine on the n
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/diag/health` | RSS, DB size, WAL, SSE clients, GC objects |
+| GET | `/api/diag/health` | App uptime, RSS, DB size, free disk, WAL, integrity status, SSE clients, GC objects |
 | GET | `/api/diag/dbstats` | Row counts per table (may be slow on large DBs) |
 | GET | `/api/diag/memory` | Memory snapshot + tracemalloc + GC stats |
 | GET | `/api/diag/tracemalloc?reset=true` | Top 20 allocations by file:line |
-| GET | `/api/diag/cleanup` | Shows rows pending cleanup |
-| POST | `/api/diag/cleanup` | Archive old rows, then delete |
+| GET | `/api/diag/cleanup` | Shows rows pending cleanup and integrity check |
+| POST | `/api/diag/cleanup` | Create backup, archive old rows, prune archives >3 months, delete |
 | GET | `/api/diag/vacuum` | Shows DB page info, wasted space |
-| POST | `/api/diag/vacuum` | Reclaim disk space |
+| POST | `/api/diag/vacuum` | Physically compact DB (pause scheduler, dispose pool, VACUUM + checkpoint) |
 | GET | `/api/diag/checkpoint` | Shows WAL status |
 | POST | `/api/diag/checkpoint` | Truncate WAL |
 
@@ -158,6 +160,10 @@ build_win7.bat
 ```
 Output: `dist\NetworkMonitor_Win7.exe`
 
+The Windows 7 build pins Python 3.8 via `uv` (the last CPython release
+with native Windows 7 support; Python 3.10.16+ is also incompatible with the
+pinned PyInstaller 5.13.2).
+
 Requires `uv` (Python package manager) — install with:
 ```powershell
 powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
@@ -169,8 +175,25 @@ powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
 
 - **SQLite** with WAL mode for performance
 - File: `monitor.db` in the application directory
-- Old data is automatically archived to `archives/` folder
+- Old data is automatically archived to `archives/archive_YYYY_MM.db`
+- Only the last **3 calendar months** of archive files are kept automatically (older archive files are deleted; configure with `MONITOR_ARCHIVE_RETENTION_MONTHS`)
+- Every cleanup run first creates a verified backup in `backups/` (newest 7 kept; configure with `MONITOR_BACKUP_KEEP`)
+- Weekly VACUUM physically shrinks the database; weekly `PRAGMA quick_check` logs integrity status
+- Logs use one file per type (`logs/app.log`, `logs/snmp_failures.log`), truncated/rewritten in place — no `.1/.2` rotation copies
 - No separate database server required
+
+### Maintenance CLI
+
+Run while the app is stopped:
+
+```batch
+NetworkMonitor_Win7.exe --backup
+NetworkMonitor_Win7.exe --vacuum
+```
+
+- `--backup` creates a verified copy in `backups\`
+- `--vacuum` physically compacts `monitor.db` (checkpoint + VACUUM + truncate checkpoint)
+- Results are written to `logs\maintenance.log` (overwritten each run)
 
 ---
 

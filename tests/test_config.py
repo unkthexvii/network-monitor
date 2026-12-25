@@ -125,6 +125,16 @@ def test_event_retention_override(monkeypatch):
     assert cfg.EVENT_HISTORY_RETENTION_DAYS == 365
 
 
+def test_archive_retention_override(monkeypatch):
+    cfg = _reload_config(monkeypatch, {"MONITOR_ARCHIVE_RETENTION_MONTHS": "6"})
+    assert cfg.ARCHIVE_RETENTION_MONTHS == 6
+
+
+def test_backup_retention_override(monkeypatch):
+    cfg = _reload_config(monkeypatch, {"MONITOR_BACKUP_KEEP": "4"})
+    assert cfg.BACKUP_RETENTION_COUNT == 4
+
+
 def test_database_url_override(monkeypatch):
     cfg = _reload_config(monkeypatch, {"MONITOR_DATABASE_URL": "sqlite+aiosqlite:///custom.db"})
     assert cfg.DATABASE_URL == "sqlite+aiosqlite:///custom.db"

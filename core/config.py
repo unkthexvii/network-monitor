@@ -19,10 +19,15 @@ ONLINE_THRESHOLD = int(os.getenv("MONITOR_ONLINE_THRESHOLD", "3"))
 # === Data Retention ===
 MINUTE_STAT_RETENTION_DAYS = int(os.getenv("MONITOR_STAT_RETENTION_DAYS", "7"))
 EVENT_HISTORY_RETENTION_DAYS = int(os.getenv("MONITOR_EVENT_RETENTION_DAYS", "90"))
+# Number of calendar months of archive files to keep (current month included).
+# Set to 0 to keep all archives forever.
+ARCHIVE_RETENTION_MONTHS = int(os.getenv("MONITOR_ARCHIVE_RETENTION_MONTHS", "3"))
 
 # === Database ===
 DATABASE_URL = os.getenv("MONITOR_DATABASE_URL", "sqlite+aiosqlite:///monitor.db")
 DB_POOL_SIZE = int(os.getenv("MONITOR_DB_POOL_SIZE", "3"))
+# Automatic backups created in <db_dir>/backups before every cleanup run.
+BACKUP_RETENTION_COUNT = int(os.getenv("MONITOR_BACKUP_KEEP", "7"))
 
 # === Dashboard Cache ===
 CACHE_TTL_SECONDS = int(os.getenv("MONITOR_CACHE_TTL", "60"))

@@ -29,7 +29,7 @@ async def _get_federated_db_connection(start_time: datetime, end_time: datetime)
 
     try:
         # Archive directory is relative to the database directory
-        db_dir = os.path.dirname(db_path)
+        db_dir = os.path.dirname(os.path.abspath(db_path))
         archive_dir = os.path.join(db_dir, "archives")
 
         start_year_month = (start_time.year, start_time.month)

@@ -104,9 +104,10 @@ The core engines orchestrate network telemetry, threshold checks, debouncing, an
 - **Device Cache Refresh:** Every 30 seconds, re-syncs from DB to pick up adds/removes/edits.
 - **SNMP Poller:** Every 5 minutes, polls all SNMP-enabled devices.
 - **WAL Checkpoint:** Every 5 minutes, truncates the SQLite WAL to prevent unbounded growth.
-- **Daily Cleanup:** Archives old data (raw pings >7d, stats >7d, alerts >90d) into monthly databases. Archive queries use parameterized SQL and validated identifiers.
-- **Weekly VACUUM:** Reclaims disk space after cleanup deletes.
-- **Hourly Log Purge:** Removes rotated log backups older than 24 hours.
+- **Daily Cleanup (2 AM):** Creates a verified backup in `backups/` (keeps newest 7), archives old data (stats >7d, alerts >90d) into monthly databases, prunes archive DBs beyond the 3-month retention window, and ensures report indexes exist on retained archives. Archive queries use parameterized SQL and validated identifiers.
+- **Weekly VACUUM (Sun 3 AM):** Pauses scheduler/disposes connection pool, runs VACUUM + `wal_checkpoint(TRUNCATE)` so the physical file shrinks, then resumes.
+- **Weekly Integrity Check (Sun 4 AM):** Runs `PRAGMA quick_check(20)` and logs the result (also exposed via `/api/diag/health`).
+- **Hourly Log Purge:** Removes stale `crash.log`; app logs are single files rewritten in place (no rotation backups).
 - **Session Cleanup:** Every 6 hours, removes expired auth sessions from the in-memory store.
 - **Memory Cleanup:** Every 5 minutes, forces garbage collection (`gc.collect()`) and cleans stale SSE clients.
 
