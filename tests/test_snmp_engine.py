@@ -435,7 +435,7 @@ async def test_wlc_extra_oids_requested():
     assert result is not None
     assert len(call_args_log) == 2
     second_call_oids = call_args_log[1][4:]
-    assert len(second_call_oids) == 6  # 4 base + 2 WLC scalars
+    assert len(second_call_oids) == 7  # 4 base + 3 WLC scalars (AireOS + 9800 AP)
 
 
 @pytest.mark.asyncio
@@ -663,6 +663,51 @@ async def test_wlc_client_count_and_ap_count():
 
 
 @pytest.mark.asyncio
+async def test_wlc_9800_ap_count_fallback_when_legacy_scalar_missing():
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds()
+    extra_binds = [
+        FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.12.0", "125"),
+        FakeVarBindTyped("1.3.6.1.4.1.9.9.618.1.8.4.0", "", class_name="NoSuchObject"),
+        FakeVarBind("1.3.6.1.4.1.9.9.513.1.3.35.0", "42"),
+    ]
+    with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
+        first_response=(None, None, None, sys_binds),
+        second_response=(None, None, None, extra_binds),
+    )):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            result = await fetch_snmp_data(
+                device_ip="10.0.0.29", snmp_version="v2c",
+                community="public", device_type="Wireless Controller (WLC)",
+            )
+    assert result is not None
+    assert result["client_count"] == 125
+    assert result["ap_count"] == 42
+
+
+@pytest.mark.asyncio
+async def test_wlc_legacy_ap_count_preferred_when_both_present():
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds()
+    extra_binds = [
+        FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.12.0", "10"),
+        FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.4.0", "8"),
+        FakeVarBind("1.3.6.1.4.1.9.9.513.1.3.35.0", "99"),
+    ]
+    with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
+        first_response=(None, None, None, sys_binds),
+        second_response=(None, None, None, extra_binds),
+    )):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            result = await fetch_snmp_data(
+                device_ip="10.0.0.30", snmp_version="v2c",
+                community="public", device_type="Wireless Controller (WLC)",
+            )
+    assert result is not None
+    assert result["ap_count"] == 8
+
+
+@pytest.mark.asyncio
 async def test_wlc_old_bogus_oids_ignored_and_ap_oid_not_client_count():
     from core.snmp_engine import fetch_snmp_data
 
@@ -764,6 +809,7 @@ def test_snmp_oids_include_instances_and_correct_wlc_scalars():
     assert se.SNMP_OID_SYSLOCATION.endswith(".0")
     assert se.SNMP_OID_WLC_CLIENT_COUNT == "1.3.6.1.4.1.9.9.618.1.8.12.0"
     assert se.SNMP_OID_WLC_AP_COUNT == "1.3.6.1.4.1.9.9.618.1.8.4.0"
+    assert se.SNMP_OID_WLC_AP_COUNT_9800 == "1.3.6.1.4.1.9.9.513.1.3.35.0"
     assert se.SNMP_OID_WLC_PER_WLAN_CLIENTS == "1.3.6.1.4.1.14179.2.1.1.1.38"
 
 

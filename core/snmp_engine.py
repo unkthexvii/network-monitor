@@ -35,6 +35,8 @@ SNMP_OID_CISCO_TEMP = "1.3.6.1.4.1.9.9.13.1.3.1.3.1"
 # Cisco WLC (AireOS) scalars
 SNMP_OID_WLC_CLIENT_COUNT = "1.3.6.1.4.1.9.9.618.1.8.12.0"
 SNMP_OID_WLC_AP_COUNT = "1.3.6.1.4.1.9.9.618.1.8.4.0"
+# Catalyst 9800 (IOS-XE) AP count scalar (legacy clsSysApConnectCount is absent)
+SNMP_OID_WLC_AP_COUNT_9800 = "1.3.6.1.4.1.9.9.513.1.3.35.0"
 # Per-WLAN client count table column (walked and summed as fallback)
 SNMP_OID_WLC_PER_WLAN_CLIENTS = "1.3.6.1.4.1.14179.2.1.1.1.38"
 SNMP_OID_UPS_BATTERY_STATUS = "1.3.6.1.2.1.33.1.2.1.0"
@@ -326,6 +328,7 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
             if is_wlc:
                 extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_CLIENT_COUNT)))
                 extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_AP_COUNT)))
+                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_AP_COUNT_9800)))
 
             if is_ups:
                 extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_UPS_BATTERY_STATUS)))
@@ -383,12 +386,13 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
                                 result['client_count'] = count
                             else:
                                 logger.debug(f"SNMP parse client_count for {device_ip}: {val_str!r}")
-                        elif oid == SNMP_OID_WLC_AP_COUNT:
-                            count = _safe_int(val_str)
-                            if count is not None:
-                                result['ap_count'] = count
-                            else:
-                                logger.debug(f"SNMP parse ap_count for {device_ip}: {val_str!r}")
+                        elif oid in (SNMP_OID_WLC_AP_COUNT, SNMP_OID_WLC_AP_COUNT_9800):
+                            if "ap_count" not in result:
+                                count = _safe_int(val_str)
+                                if count is not None:
+                                    result['ap_count'] = count
+                                else:
+                                    logger.debug(f"SNMP parse ap_count for {device_ip}: {val_str!r} (oid {oid})")
                         # ── Switch/router (Cisco) ──
                         elif oid == SNMP_OID_CISCO_CPU_5MIN:
                             custom_data['CPU 5min %'] = val_str

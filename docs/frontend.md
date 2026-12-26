@@ -28,7 +28,7 @@ The page transitions dynamically using tab panes:
 - **Change Password Modal:** Current/new/confirm password fields with 12-char minimum validation.
 - **Add Device Modal:** Input fields for Name, IP, Type (30+ types in 6 categories: Core Network, Servers & Databases, Infrastructure & Storage, Endpoints & Peripherals, Security/IoT/Other), Check Interval, Site, Location, Rack, Vendor, Model, Remarks, and detailed SNMP version settings (v2c/v3 with community strings/auth protocols/encryption keys).
 - **Device Details Slide-out Offcanvas:** Triggered by clicking any device. It reveals:
-  - Latency and packet loss trend graphs for selected time periods (1h, 24h, 7d).
+  - Device status badge (Online/Offline/Paused) and **Ping Stats** (24h/7d/30d averages for latency, packet loss, and availability %, fetched from `/api/devices/{id}/stats`).
   - On-demand **SNMP Details** panel (shown when SNMP version is `v2c` or `v3`): displays the last fetched timestamp, a Refresh button (`POST /api/devices/{id}/snmp/refresh`), and an empty state until data is fetched. Only populated fields are shown: System Name, collapsible Description, Uptime, Serial Number, Model, Contact/Location (when present), device-type metrics (switch CPU/memory/temperature, UPS battery, printer toner/pages, server CPU/storage), and WLC Clients/Access Points only for wireless controller types. Values are unit-formatted and absent/irrelevant fields are hidden. Refresh is hidden in read-only mode; a failed refresh keeps the previous snapshot visible.
   - Device metadata: Site, Location, Rack, Vendor, Model, check interval, thresholds.
 
