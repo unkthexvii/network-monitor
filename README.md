@@ -82,6 +82,8 @@ When adding/editing a device:
 - **v2c:** Enter the community string (e.g., `public`)
 - **v3:** Enter username, auth password, and privacy password
 
+SNMP is fetched on demand: open the device's detail panel and click **Refresh** in the **SNMP Details** section. No background SNMP polling runs; each successful refresh replaces the stored snapshot and updates the "Last fetched" timestamp.
+
 ---
 
 ## Pages

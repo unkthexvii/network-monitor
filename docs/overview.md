@@ -21,9 +21,10 @@ graph TD
         Auth[Auth Router - Login/Logout/Change-Password]
         SSE[SSE Stream - Real-time updates]
         Cache["In-Memory Device Cache, Ping Buffer & TTLCache — bounded"]
-        Workers[Background Threads - ICMP Engine & SNMP Engine]
+        Workers[Background Threads - ICMP Engine]
+        SNMP[On-demand SNMP Client - PySNMP]
         Alerts[Alert Engine - Callback Registry & State Machine]
-        Sched[Scheduler - Ping dispatch, SNMP poll, Stats Roll-up, DB Cleanup & VACUUM]
+        Sched[Scheduler - Ping dispatch, Stats Roll-up, WAL Checkpoint, DB Cleanup & VACUUM]
         ReportGen[PDF Report Generator - fpdf2]
         Archive[Archive Queries - Cross-DB federation]
         Pagin[Pagination - Server-side pagination]
@@ -44,6 +45,9 @@ graph TD
     JS <---|Server-Sent Events / SSE Stream| SSE
     API <-->|SQLAlchemy Async| DB
     API -->|Static Files| Routes
+    API -->|Manual SNMP Refresh| SNMP
+    SnmpNet[Network Devices - SNMP UDP/161]
+    SNMP -->|SNMP Queries| SnmpNet
     Workers -->|DB Status Writes| DB
     Workers -->|Cache Sync| Cache
     Cache -->|Metrics Evaluation| Alerts
@@ -83,9 +87,9 @@ network-monitor/
 │   ├── pagination.py          # Paginated query helper
 │   ├── ping_buffer.py         # Thread-safe buffer for ping history
 │   ├── scheduler.py           # Stats aggregation scheduler & cleanup jobs
-│   ├── snmp_engine.py         # PySNMP client (SysInfo, WLC Client Count, Serial Numbers)
+│   ├── snmp_engine.py         # On-demand PySNMP client (sysInfo, WLC counts, serial, device metrics)
 │   ├── utils.py               # Network helpers (IP validation)
-│   └── workers.py             # ICMP/SNMP background worker threads
+│   └── workers.py             # ICMP background worker threads
 │
 ├── api/                       # API Routers & Endpoints
 │   ├── alerts.py              # Alert history, filtering, pagination
@@ -140,5 +144,5 @@ When `main.py` is executed:
 3. **Cache Hydration:** Active, enabled devices are loaded from the database into the in-memory `device_cache`.
 4. **SSE Callbacks Registration:** The event broadcast queues are bound to the SSE dispatch registry.
 5. **Admin Password Seeding:** If no admin password hash exists in the settings table, a random password is generated, displayed on console, and saved to `admin_password.txt` in the app directory.
-6. **Scheduler & Worker Startup:** The scheduler starts — dispatches pings every 1s, aggregates minute stats, polls SNMP every 5m, refreshes device cache every 30s, checkpoints WAL every 5m, runs memory GC every 5m, purges old data daily, cleans expired sessions every 6h, and vacuums weekly. Background worker threads also start polling network hardware.
+6. **Scheduler & Worker Startup:** The scheduler starts — dispatches pings every 1s, aggregates minute stats, refreshes device cache every 30s, checkpoints WAL every 5m, runs memory GC every 5m, purges old data daily, cleans expired sessions every 6h, and vacuums weekly. Background worker threads handle ICMP pinging. SNMP is not polled in the background; it is queried on demand from the Device Details panel's **Refresh** action.
 7. **Web Server Initialization:** FastAPI starts serving the web interface via Uvicorn on port `8000` (or `MONITOR_PORT`).

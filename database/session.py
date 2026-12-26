@@ -58,6 +58,7 @@ async def init_db():
         "last_seen", "offline_since", "sys_name", "sys_contact",
         "sys_location", "sys_descr", "sys_uptime", "recovery_count",
         "client_count", "ap_count", "serial_number", "snmp_custom_data",
+        "snmp_updated_at",
     }
 
     def _validate_col_def(col_def: str, allowed: set) -> str:
@@ -93,7 +94,8 @@ async def init_db():
         "client_count INTEGER",
         "ap_count INTEGER",
         "serial_number VARCHAR",
-        "snmp_custom_data VARCHAR"
+        "snmp_custom_data VARCHAR",
+        "snmp_updated_at DATETIME"
     ]
 
     async with engine.begin() as conn:

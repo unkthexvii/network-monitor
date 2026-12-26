@@ -31,11 +31,11 @@ To prevent database locking and increase write throughput for rapid polling, the
 - **Pool Size:** `pool_size=3, max_overflow=1` (configurable via `MONITOR_DB_POOL_SIZE` env var). WAL mode allows concurrent reads, so a small pool prevents connection starvation while keeping write contention minimal.
 
 ### Dynamic Auto-Migration
-The system checks schema integrity during database initialization. It uses `PRAGMA table_info` to inspect existing columns and dynamically applies `ALTER TABLE ADD COLUMN` statements. This prevents schema drift when upgrading without corrupting user configuration. Covers `created_at`, `updated_at`, `recovery_count`, and all SNMP fields.
+The system checks schema integrity during database initialization. It uses `PRAGMA table_info` to inspect existing columns and dynamically applies `ALTER TABLE ADD COLUMN` statements. This prevents schema drift when upgrading without corrupting user configuration. Covers `created_at`, `updated_at`, `recovery_count`, and all SNMP fields including `snmp_updated_at`.
 
 ### Data Schema (`database/models.py`)
 - **`Device`:** Hardware metadata (IP, name, device type, enabled status, remark, site, location, rack, vendor, model, SNMP authentication, check interval, latency/packet-loss thresholds, timestamps).
-- **`DeviceStatus`:** Real-time state. Includes latency, packet loss, fail/recovery counts, system information (sys_name, sys_descr, sys_uptime, sys_contact, sys_location), and asset tracking (`client_count`, `ap_count`, `serial_number`, `snmp_custom_data`).
+- **`DeviceStatus`:** Real-time state. Includes latency, packet loss, fail/recovery counts, system information (sys_name, sys_descr, sys_uptime, sys_contact, sys_location), asset tracking (`client_count`, `ap_count`, `serial_number`, `snmp_custom_data`), and `snmp_updated_at` (timestamp of the last successful on-demand SNMP refresh).
 - **`Alert`:** Alarm audit log with timestamps and status transitions (`ONLINE`, `OFFLINE`, `INITIALIZED`, `PAUSED`, `RESUMED`).
 - **`MinuteStat`:** Per-device minute-level aggregates (avg/min/max latency, packet loss, uptime %).
 - **`TopologyTab` / `TopologyNode` / `TopologyLink`:** Interactive topology mapping.
@@ -86,12 +86,14 @@ The core engines orchestrate network telemetry, threshold checks, debouncing, an
 - Capped at 100 samples per device (prevents unbounded growth, ~1.5 min at 1s intervals).
 
 ### SNMP Asset Collector (`core/snmp_engine.py`)
-- A PySNMP-based client that queries hardware telemetry asynchronously.
-- **Standard SNMP Query:** Retrieves `sysName`, `sysDescr`, and `sysUpTime`.
-- **WLC (Wireless Controller) Metrics Query:** Queries `1.3.6.1.4.1.14179.2.1.1.1.0` (`bsnMobileStationCount`) for active wireless clients.
-- **Universal Serial Number Query:** Queries `1.3.6.1.2.1.47.1.1.1.1.11.1` (`entPhysicalSerialNum`) for chassis serial numbers.
-- **Custom OID Support:** Extra OIDs can be added per device type (stored in `snmp_custom_data`).
-- Polls all SNMP-enabled devices every 5 minutes via the scheduler. Uses a semaphore (max 50 concurrent) for concurrency control. The 999-variable SQLite limit is handled separately in the workers/ping buffer layer, not in SNMP queries.
+- A PySNMP-based client that queries hardware telemetry **on demand** (no background SNMP polling).
+- **Manual Refresh:** `POST /api/devices/{device_id}/snmp/refresh` fetches the device snapshot and stores it in the existing `DeviceStatus` row (`sys_name`, `sys_contact`, `sys_location`, `sys_descr`, `sys_uptime`, `client_count`, `ap_count`, `serial_number`, `snmp_custom_data`, `snmp_updated_at`). A successful refresh replaces the snapshot; a failed refresh returns an error and leaves the previous snapshot/timestamp untouched.
+- **Standard SNMP Query:** Retrieves `sysName.0`, `sysDescr.0`, `sysUpTime.0`, `sysContact.0`, and `sysLocation.0` using explicit numeric OIDs with scalar instance `.0`.
+- **Base Asset Query:** `ifNumber.0`, `entPhysicalSerialNum.1`, `entPhysicalModelName.1`, and `entPhysicalName.1`.
+- **WLC (Wireless Controller) Metrics:** Queries `1.3.6.1.4.1.9.9.618.1.8.12.0` for total clients and `1.3.6.1.4.1.9.9.618.1.8.4.0` for AP count. If the scalar client count is absent, walks the per-WLAN `bsnDot11EssNumberOfMobileStations` column (`1.3.6.1.4.1.14179.2.1.1.1.38.<index>`) and sums the rows. Catalyst 9800 controllers may not expose legacy `.618` objects; missing metrics are hidden in the UI.
+- **Device-Specific Metrics:** Cisco switch CPU/memory/temperature, UPS battery status/charge, printer toner/pages/name, and server CPU load/storage size/used. Server storage values are converted from allocation units to bytes when `hrStorageAllocationUnits.1` is available; otherwise they are labelled as allocation units.
+- **OID Matching:** Responses are matched by exact numeric OID (including instance suffix) rather than suffix matching; unsupported OIDs (`NoSuchObject`, `NoSuchInstance`, `EndOfMibView`) are ignored.
+- **Custom Data:** Extra metrics are stored as JSON in `snmp_custom_data`; only the lightweight aggregate snapshot is kept (no SNMP history, charts, alerts, or interface tables).
 
 ### Alert Engine (`core/alert_engine.py`)
 - **Now a lightweight callback registry.** The actual state machine and debouncing logic lives in `workers.py:_process_ping_chunk()`.
@@ -102,14 +104,13 @@ The core engines orchestrate network telemetry, threshold checks, debouncing, an
 - **Ping Poller:** Every 1 second, scans the device cache for due devices.
 - **Minute Aggregator:** Every 60 seconds, flushes the ping buffer into MinuteStat records.
 - **Device Cache Refresh:** Every 30 seconds, re-syncs from DB to pick up adds/removes/edits.
-- **SNMP Poller:** Every 5 minutes, polls all SNMP-enabled devices.
 - **WAL Checkpoint:** Every 5 minutes, truncates the SQLite WAL to prevent unbounded growth.
 - **Daily Cleanup (2 AM):** Creates a verified backup in `backups/` (keeps newest 7), archives old data (stats >7d, alerts >90d) into monthly databases, prunes archive DBs beyond the 3-month retention window, and ensures report indexes exist on retained archives. Archive queries use parameterized SQL and validated identifiers.
 - **Weekly VACUUM (Sun 3 AM):** Pauses scheduler/disposes connection pool, runs VACUUM + `wal_checkpoint(TRUNCATE)` so the physical file shrinks, then resumes.
 - **Weekly Integrity Check (Sun 4 AM):** Runs `PRAGMA quick_check(20)` and logs the result (also exposed via `/api/diag/health`).
 - **Hourly Log Purge:** Removes stale `crash.log`; app logs are single files rewritten in place (no rotation backups).
 - **Session Cleanup:** Every 6 hours, removes expired auth sessions from the in-memory store.
-- **Memory Cleanup:** Every 5 minutes, forces garbage collection (`gc.collect()`) and cleans stale SSE clients.
+- **Memory Cleanup:** Every 5 minutes, forces garbage collection (`gc.collect()`), cleans stale SSE clients, and resets the SNMP engine if RSS exceeds 300 MB.
 
 ### Additional Modules
 - **`core/config.py`:** All tunable constants with environment variable overrides.
@@ -123,7 +124,7 @@ The core engines orchestrate network telemetry, threshold checks, debouncing, an
 
 FastAPI handles REST requests and streams Server-Sent Events.
 
-- **`devices.py`**: CRUD devices (`GET`, `POST`, `PUT`, `DELETE` `/api/devices`). LAN discovery (`/api/devices/discover`), CSV export, paginated listing with status/search/subnet filters. Bulk import (`POST /api/devices/bulk`), lightweight device names for comboboxes (`GET /api/devices/names`), per-device time-window stats (`GET /api/devices/{device_id}/stats`), auto-detected subnets (`GET /api/devices/subnets`). Input validation via Pydantic validators (IP address, check interval, CIDR subnet). SNMP test endpoint (`/api/test/snmp/{device_id}`) with masked community string.
+- **`devices.py`**: CRUD devices (`GET`, `POST`, `PUT`, `DELETE` `/api/devices`). LAN discovery (`/api/devices/discover`), CSV export, paginated listing with status/search/subnet filters. Bulk import (`POST /api/devices/bulk`), lightweight device names for comboboxes (`GET /api/devices/names`), per-device time-window stats (`GET /api/devices/{device_id}/stats`), auto-detected subnets (`GET /api/devices/subnets`). Input validation via Pydantic validators (IP address, check interval, CIDR subnet). On-demand SNMP refresh (`POST /api/devices/{device_id}/snmp/refresh`) persists the snapshot and returns the updated device dict plus elapsed time.
 - **`auth.py`**: Authentication endpoints (`POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/check`, `POST /api/auth/change-password`). Password hashing via PBKDF2-HMAC-SHA256 with 200,000 iterations and random salt, httpOnly cookie session store with configurable TTL. Rate-limited to 5 attempts per IP per minute via `FailedLoginRateLimiter`. Default password set via `MONITOR_DEFAULT_PASSWORD` env var on first run.
 - **`dashboard.py`**: Network health statistics (`online`/`offline`/`paused`/`unknown` counts), recent events feed (paginated, 24h window).
 - **`alerts.py`**: Fetches paginated alert history with time/status/device filtering. Supports grouped-by-device or per-device views.

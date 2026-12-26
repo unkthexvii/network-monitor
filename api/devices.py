@@ -63,6 +63,7 @@ def _device_to_dict(device: Device, status_rec: Optional[DeviceStatus]) -> dict:
         "ap_count": status_rec.ap_count if status_rec else None,
         "serial_number": status_rec.serial_number if status_rec else None,
         "snmp_custom_data": _safe_json_loads(status_rec.snmp_custom_data) if status_rec else None,
+        "snmp_updated_at": status_rec.snmp_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.snmp_updated_at else None,
         "status": status_rec.status if status_rec else "UNKNOWN",
         "latency_ms": status_rec.latency_ms if status_rec else 0,
         "packet_loss": status_rec.packet_loss if status_rec else 0,
@@ -467,25 +468,19 @@ async def discover_lan(req: DiscoverRequest, background_tasks: BackgroundTasks):
     return {"message": "Discovery started"}
 
 
-@router.get("/api/test/snmp/{device_id}")
-async def test_snmp_device(device_id: int, session: AsyncSession = Depends(get_db)):
-    """Manually trigger an SNMP poll for a single device and return the raw result."""
+@router.post("/api/devices/{device_id}/snmp/refresh")
+async def refresh_device_snmp(device_id: int, session: AsyncSession = Depends(get_db)):
+    """Fetch SNMP data on demand and save it as the device's current snapshot."""
     from core.snmp_engine import fetch_snmp_data
 
-    # Fetch device from main DB
-    stmt = select(Device).where(Device.id == device_id)
-    result = await session.execute(stmt)
-    device = result.scalar_one_or_none()
+    device = await get_device(session, device_id)
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
     if device.snmp_version not in ("v2c", "v3"):
-        return {
-            "device_id": device_id,
-            "ip": device.ip_address,
-            "name": device.name,
-            "status": "SKIPPED",
-            "reason": f"SNMP version is '{device.snmp_version}' (not v2c/v3)"
-        }
+        raise HTTPException(
+            status_code=400,
+            detail=f"SNMP is not enabled for this device (version: {device.snmp_version or 'None'})",
+        )
 
     t0 = time.monotonic()
     try:
@@ -497,36 +492,39 @@ async def test_snmp_device(device_id: int, session: AsyncSession = Depends(get_d
             v3_auth=device.snmp_v3_auth,
             v3_priv=device.snmp_v3_priv,
             device_type=device.device_type,
-            device_name=device.name
+            device_name=device.name,
         )
     except Exception as e:
-        return {
-            "device_id": device_id,
-            "ip": device.ip_address,
-            "name": device.name,
-            "status": "EXCEPTION",
-            "error": str(e),
-            "elapsed_s": round(_time.monotonic() - t0, 2)
-        }
-    elapsed = round(_time.monotonic() - t0, 2)
+        logger.warning(f"SNMP refresh error for device {device_id} ({device.ip_address}): {e}")
+        raise HTTPException(status_code=502, detail="SNMP refresh failed — previous snapshot kept")
+    elapsed = round(time.monotonic() - t0, 2)
 
     if data is None:
-        return {
-            "device_id": device_id,
-            "ip": device.ip_address,
-            "name": device.name,
-            "community_masked": "***" if device.snmp_community else "??",
-            "status": "TIMEOUT",
-            "elapsed_s": elapsed
-        }
+        raise HTTPException(status_code=502, detail="SNMP device did not respond — previous snapshot kept")
+
+    status_result = await session.execute(
+        select(DeviceStatus).where(DeviceStatus.device_id == device_id)
+    )
+    status = status_result.scalar_one_or_none()
+    if status is None:
+        status = DeviceStatus(device_id=device_id, status="UNKNOWN", fail_count=0)
+        session.add(status)
+
+    # A successful refresh replaces the whole SNMP snapshot.
+    status.sys_name = data.get("sys_name")
+    status.sys_contact = data.get("sys_contact")
+    status.sys_location = data.get("sys_location")
+    status.sys_descr = data.get("sys_descr")
+    status.sys_uptime = data.get("sys_uptime")
+    status.client_count = data.get("client_count")
+    status.ap_count = data.get("ap_count")
+    status.serial_number = data.get("serial_number")
+    status.snmp_custom_data = data.get("custom_data")
+    status.snmp_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    await session.commit()
+
     return {
-        "device_id": device_id,
-        "ip": device.ip_address,
-        "name": device.name,
-        "status": "OK",
-        "sys_name": data.get("sys_name"),
-        "sys_descr": data.get("sys_descr"),
-        "sys_uptime": data.get("sys_uptime"),
-        "serial_number": data.get("serial_number"),
-        "elapsed_s": elapsed
+        "message": "SNMP snapshot updated",
+        "elapsed_s": elapsed,
+        "device": _device_to_dict(device, status),
     }

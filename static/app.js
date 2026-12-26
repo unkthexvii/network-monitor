@@ -425,7 +425,7 @@
             .forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: buttons ---
-        ['btnSaveConfig','btnToggleMonitoring'].forEach(id => hideEl(document.getElementById(id), isReadonly));
+        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp'].forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: form fields ---
         document.querySelectorAll('#deviceDetailPanel form input, #deviceDetailPanel form select, #deviceDetailPanel form textarea')
@@ -1276,6 +1276,190 @@
     }
 
     // =========================================================
+    // SNMP Details Rendering
+    // =========================================================
+    const SNMP_HIDDEN_CUSTOM_KEYS = new Set(['Interfaces', 'Mem Free', 'Chassis Name', 'Printer Name']);
+    const SNMP_CUSTOM_LABELS = {
+        'Model Name': 'Model',
+        'CPU 5min %': 'CPU (5 min)',
+        'Mem Used': 'Memory Used',
+        'Temperature': 'Temperature',
+        'Battery Status': 'Battery Status',
+        'Battery Level': 'Battery Level',
+        'Toner Level': 'Toner Level',
+        'Pages Printed': 'Pages Printed',
+        'CPU Load %': 'CPU Load',
+        'Storage Total': 'Storage Total',
+        'Storage Used': 'Storage Used'
+    };
+    const SNMP_CUSTOM_ORDER = [
+        'Model Name', 'CPU 5min %', 'Mem Used', 'Temperature',
+        'Battery Status', 'Battery Level', 'Toner Level', 'Pages Printed',
+        'CPU Load %', 'Storage Total', 'Storage Used'
+    ];
+
+    function snmpHasValue(val) {
+        if (val === null || val === undefined) return false;
+        const s = String(val).trim();
+        return s !== '' && s !== '--';
+    }
+
+    function snmpIsWlc(dev) {
+        const dtype = (dev.device_type || '').toLowerCase();
+        return ['wireless controller (wlc)', 'controller', 'access point'].includes(dtype)
+            || (dev.name && String(dev.name).toUpperCase().includes('WLC'));
+    }
+
+    function snmpFormatPercent(val) {
+        const s = String(val).trim();
+        return s.includes('%') ? s : s + '%';
+    }
+
+    function snmpFormatBytes(val) {
+        const s = String(val).trim();
+        const n = Number(s);
+        if (!isFinite(n) || n < 0) return s;
+        if (n < 1024) return Math.round(n) + ' B';
+        const units = ['KB', 'MB', 'GB', 'TB', 'PB'];
+        let x = n;
+        let i = -1;
+        do {
+            x /= 1024;
+            i++;
+        } while (x >= 1024 && i < units.length - 1);
+        const digits = x >= 100 ? 0 : (x >= 10 ? 1 : 2);
+        return x.toFixed(digits) + ' ' + units[i];
+    }
+
+    function snmpFormatCount(val) {
+        const s = String(val).trim();
+        const n = Number(s);
+        if (s === '' || !isFinite(n)) return s;
+        return n.toLocaleString();
+    }
+
+    function snmpFormatMetric(key, val) {
+        switch (key) {
+            case 'CPU 5min %':
+            case 'Battery Level':
+            case 'Toner Level':
+            case 'CPU Load %':
+                return snmpFormatPercent(val);
+            case 'Mem Used':
+            case 'Storage Total':
+            case 'Storage Used':
+                return snmpFormatBytes(val);
+            case 'Temperature': {
+                const s = String(val).trim();
+                return (s !== '' && isFinite(Number(s))) ? s + ' °C' : s;
+            }
+            case 'Pages Printed':
+                return snmpFormatCount(val);
+            default:
+                return String(val);
+        }
+    }
+
+    function snmpFieldHtml(label, valueText, marginClass) {
+        const cls = marginClass || 'mb-2';
+        return `<div class="${cls}">
+            <div class="text-secondary mb-1" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">${escapeHtml(label)}</div>
+            <div class="text-white" style="font-size: 0.88rem; word-break: break-word;">${escapeHtml(valueText)}</div>
+        </div>`;
+    }
+
+    function renderSnmpDetails(dev) {
+        const snmpSection = document.getElementById('snmpDetailsSection');
+        if (!snmpSection) return;
+        if (!(dev.snmp_version === 'v2c' || dev.snmp_version === 'v3')) {
+            snmpSection.style.display = 'none';
+            return;
+        }
+        snmpSection.style.display = 'block';
+
+        const updatedEl = document.getElementById('detailSnmpUpdated');
+        const emptyEl = document.getElementById('snmpEmptyState');
+        const contentEl = document.getElementById('snmpDataContent');
+        const custom = (dev.snmp_custom_data && typeof dev.snmp_custom_data === 'object') ? dev.snmp_custom_data : {};
+        const isWlc = snmpIsWlc(dev);
+
+        let html = '';
+
+        if (snmpHasValue(dev.sys_name)) {
+            html += snmpFieldHtml('System Name', dev.sys_name, 'mb-3');
+        }
+
+        if (snmpHasValue(dev.sys_descr)) {
+            const descr = String(dev.sys_descr);
+            const longDescr = descr.length > 140 || descr.split('\n').length > 3;
+            let descrStyle = 'font-size: 0.8rem; font-family: monospace; white-space: pre-wrap; word-break: break-word;';
+            if (longDescr) {
+                descrStyle += ' display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;';
+            }
+            html += `<div class="mb-3">
+                <div class="text-secondary mb-1" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">Description</div>
+                <div class="text-white" id="detailSnmpDescr" style="${descrStyle}">${escapeHtml(descr)}</div>`;
+            if (longDescr) {
+                html += `<button type="button" class="btn btn-link btn-sm p-0 text-secondary" id="btnToggleSnmpDescr" data-expanded="0" style="font-size: 0.7rem; text-decoration: none;">Show more</button>`;
+            }
+            html += `</div>`;
+        }
+
+        const gridRows = [];
+        if (snmpHasValue(dev.sys_uptime)) gridRows.push(['Uptime', dev.sys_uptime]);
+        if (snmpHasValue(dev.serial_number)) gridRows.push(['Serial Number', dev.serial_number]);
+        if (snmpHasValue(custom['Model Name'])) gridRows.push(['Model', custom['Model Name']]);
+        if (isWlc) {
+            if (snmpHasValue(dev.client_count)) gridRows.push(['Clients', snmpFormatCount(dev.client_count)]);
+            if (snmpHasValue(dev.ap_count)) gridRows.push(['Access Points', snmpFormatCount(dev.ap_count)]);
+        }
+
+        const addedCustom = new Set();
+        SNMP_CUSTOM_ORDER.forEach(key => {
+            if (key === 'Model Name' || SNMP_HIDDEN_CUSTOM_KEYS.has(key)) return;
+            if (Object.prototype.hasOwnProperty.call(custom, key) && snmpHasValue(custom[key])) {
+                gridRows.push([SNMP_CUSTOM_LABELS[key] || key, snmpFormatMetric(key, custom[key])]);
+                addedCustom.add(key);
+            }
+        });
+        Object.keys(custom).forEach(key => {
+            if (key === 'Model Name' || SNMP_HIDDEN_CUSTOM_KEYS.has(key) || addedCustom.has(key)) return;
+            if (snmpHasValue(custom[key])) gridRows.push([key, String(custom[key])]);
+        });
+
+        if (snmpHasValue(dev.sys_contact)) gridRows.push(['Contact', dev.sys_contact]);
+        if (snmpHasValue(dev.sys_location)) gridRows.push(['Location', dev.sys_location]);
+
+        if (gridRows.length) {
+            const colClass = gridRows.length === 1 ? 'col-12' : 'col-6';
+            html += '<div class="row g-2">';
+            gridRows.forEach(([label, val]) => {
+                html += `<div class="${colClass}">${snmpFieldHtml(label, val, 'mb-1')}</div>`;
+            });
+            html += '</div>';
+        }
+
+        const hasData = html !== '';
+        if (hasData) {
+            emptyEl.style.display = 'none';
+            contentEl.style.display = 'block';
+            contentEl.innerHTML = html;
+        } else {
+            emptyEl.style.display = 'block';
+            emptyEl.innerText = 'No SNMP data fetched yet. Click Refresh to query the device.';
+            contentEl.style.display = 'none';
+            contentEl.innerHTML = '';
+        }
+
+        if (snmpHasValue(dev.snmp_updated_at)) {
+            const dt = new Date(dev.snmp_updated_at);
+            updatedEl.innerText = isNaN(dt.getTime()) ? 'Last fetched: not recorded' : 'Last fetched: ' + dt.toLocaleString();
+        } else {
+            updatedEl.innerText = hasData ? 'Last fetched: not recorded' : 'Never fetched';
+        }
+    }
+
+    // =========================================================
     // Device Details Panel
     // =========================================================
     window.openDeviceDetails = function(encodedDev) {
@@ -1314,67 +1498,7 @@
         const editSnmpAuth = document.getElementById('editSnmpAuth'); if (editSnmpAuth) { editSnmpAuth.value = ''; editSnmpAuth.placeholder = 'Leave blank to keep current'; }
         const editSnmpPriv = document.getElementById('editSnmpPriv'); if (editSnmpPriv) { editSnmpPriv.value = ''; editSnmpPriv.placeholder = 'Leave blank to keep current'; }
 
-        const snmpSection = document.getElementById('snmpDetailsSection');
-        if (snmpSection) {
-            if (dev.snmp_version === 'v2c' || dev.snmp_version === 'v3') {
-                snmpSection.style.display = 'block';
-                document.getElementById('detailSnmpName').innerText = dev.sys_name || '--';
-                document.getElementById('detailSnmpContact').innerText = dev.sys_contact || '--';
-                document.getElementById('detailSnmpLocation').innerText = dev.sys_location || '--';
-                document.getElementById('detailSnmpUptime').innerText = dev.sys_uptime || '--';
-                document.getElementById('detailSnmpDescr').innerText = dev.sys_descr || '--';
-                
-                const assetSec = document.getElementById('snmpAssetSection');
-                if ((dev.client_count !== null && dev.client_count !== undefined) || (dev.ap_count !== null && dev.ap_count !== undefined) || dev.serial_number || dev.snmp_custom_data) {
-                    if (assetSec) assetSec.style.display = 'block';
-                    
-                    const clientBlock = document.getElementById('snmpClientCountBlock');
-                    if (dev.client_count !== null && dev.client_count !== undefined) {
-                        if (clientBlock) clientBlock.style.display = 'block';
-                        document.getElementById('detailSnmpClientCount').innerText = dev.client_count;
-                    } else {
-                        if (clientBlock) clientBlock.style.display = 'none';
-                    }
-
-                    const apBlock = document.getElementById('snmpApCountBlock');
-                    if (dev.ap_count !== null && dev.ap_count !== undefined) {
-                        if (apBlock) apBlock.style.display = 'block';
-                        document.getElementById('detailSnmpApCount').innerText = dev.ap_count;
-                    } else {
-                        if (apBlock) apBlock.style.display = 'none';
-                    }
-
-                    const serialBlock = document.getElementById('snmpSerialNumBlock');
-                    if (dev.serial_number) {
-                        if (serialBlock) serialBlock.style.display = 'block';
-                        document.getElementById('detailSnmpSerialNum').innerText = dev.serial_number;
-                    } else {
-                        if (serialBlock) serialBlock.style.display = 'none';
-                    }
-
-                    const dynFields = document.getElementById('dynamicSnmpFields');
-                    if (dynFields) {
-                        dynFields.innerHTML = '';
-                        if (dev.snmp_custom_data && typeof dev.snmp_custom_data === 'object') {
-                            dynFields.innerHTML = Object.keys(dev.snmp_custom_data).map(key => {
-                                const val = dev.snmp_custom_data[key];
-                                return `
-                                    <div class="mt-2">
-                                        <div class="text-secondary mb-1" style="font-size: 0.75rem; text-transform: uppercase;">${escapeHtml(key)}</div>
-                                        <div class="text-white" style="font-size: 0.9rem;">${escapeHtml(val)}</div>
-                                    </div>
-                                `;
-                            }).join('');
-                        }
-                    }
-
-                } else {
-                    if (assetSec) assetSec.style.display = 'none';
-                }
-            } else {
-                snmpSection.style.display = 'none';
-            }
-        }
+        renderSnmpDetails(dev);
 
         // Disable all input/select/textarea fields in detail panel when readonly
         const detailReadonly = window.isReadonly || !window.isAuthenticated;
@@ -1420,6 +1544,62 @@
 
     // Save config button
     document.addEventListener('click', function(e) {
+        const refreshBtn = e.target.closest ? e.target.closest('#btnRefreshSnmp') : null;
+        if (refreshBtn) {
+            const dev = window.currentOpenDevice;
+            if (!dev || refreshBtn.disabled) return;
+            const defaultHtml = '<i class="bi bi-arrow-clockwise"></i> Refresh';
+            refreshBtn.disabled = true;
+            refreshBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" style="width: 0.75rem; height: 0.75rem;"></span>Fetching...';
+            authFetch(`/api/devices/${dev.id}/snmp/refresh`, { method: 'POST' })
+                .then(r => r.json().catch(() => null).then(body => {
+                    if (!r.ok) throw new Error((body && body.detail) || 'SNMP refresh failed');
+                    return body;
+                }))
+                .then(body => {
+                    const stillOpen = window.currentOpenDevice && window.currentOpenDevice.id === dev.id;
+                    if (body && body.device && stillOpen) {
+                        window.currentOpenDevice = body.device;
+                        renderSnmpDetails(body.device);
+                    }
+                    refreshBtn.innerHTML = '<i class="bi bi-check2"></i> Updated';
+                    refreshBtn.disabled = false;
+                    setTimeout(() => {
+                        if (!refreshBtn.disabled && document.body.contains(refreshBtn)) {
+                            refreshBtn.innerHTML = defaultHtml;
+                        }
+                    }, 1500);
+                    triggerRefresh(false);
+                })
+                .catch(err => {
+                    showErrorToast((err && err.message) || 'SNMP refresh failed');
+                    refreshBtn.innerHTML = defaultHtml;
+                    refreshBtn.disabled = false;
+                });
+            return;
+        }
+
+        const descrBtn = e.target.closest ? e.target.closest('#btnToggleSnmpDescr') : null;
+        if (descrBtn) {
+            const descr = document.getElementById('detailSnmpDescr');
+            if (descr) {
+                if (descrBtn.dataset.expanded === '1') {
+                    descr.style.display = '-webkit-box';
+                    descr.style.webkitLineClamp = '3';
+                    descr.style.overflow = 'hidden';
+                    descrBtn.dataset.expanded = '0';
+                    descrBtn.innerText = 'Show more';
+                } else {
+                    descr.style.display = 'block';
+                    descr.style.webkitLineClamp = 'unset';
+                    descr.style.overflow = 'visible';
+                    descrBtn.dataset.expanded = '1';
+                    descrBtn.innerText = 'Show less';
+                }
+            }
+            return;
+        }
+
         if (e.target && e.target.id === 'btnSaveConfig') {
             const dev = window.currentOpenDevice;
             if (!dev) return;

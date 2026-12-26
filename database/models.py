@@ -106,6 +106,7 @@ class DeviceStatus(Base):
     ap_count = Column(Integer)
     serial_number = Column(String)
     snmp_custom_data = Column(String) # JSON payload
+    snmp_updated_at = Column(DateTime)
 
     device = relationship("Device", back_populates="status")
 

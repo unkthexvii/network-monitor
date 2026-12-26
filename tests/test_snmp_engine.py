@@ -411,7 +411,7 @@ async def test_server_extra_oids_requested():
     assert result is not None
     assert len(call_args_log) == 2
     second_call_oids = call_args_log[1][4:]
-    assert len(second_call_oids) == 7  # 4 base + 3 server
+    assert len(second_call_oids) == 8  # 4 base + 4 server
 
 
 @pytest.mark.asyncio
@@ -435,7 +435,7 @@ async def test_wlc_extra_oids_requested():
     assert result is not None
     assert len(call_args_log) == 2
     second_call_oids = call_args_log[1][4:]
-    assert len(second_call_oids) == 8  # 4 base + 4 WLC
+    assert len(second_call_oids) == 6  # 4 base + 2 WLC scalars
 
 
 @pytest.mark.asyncio
@@ -594,6 +594,7 @@ async def test_server_custom_data_parsing():
         FakeVarBind("1.3.6.1.2.1.25.3.3.1.2.1", "45"),
         FakeVarBind("1.3.6.1.2.1.25.2.3.1.5.1", "1048576"),
         FakeVarBind("1.3.6.1.2.1.25.2.3.1.6.1", "524288"),
+        FakeVarBind("1.3.6.1.2.1.25.2.3.1.4.1", "4096"),
     ]
     with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
         first_response=(None, None, None, sys_binds),
@@ -607,8 +608,36 @@ async def test_server_custom_data_parsing():
     assert result is not None
     custom = json.loads(result["custom_data"])
     assert custom["CPU Load %"] == "45%"
-    assert custom["Storage Total"] == "1048576"
-    assert custom["Storage Used"] == "524288"
+    # hrStorageSize/hrStorageUsed are allocation-unit counts -> bytes
+    assert custom["Storage Total"] == str(1048576 * 4096)
+    assert custom["Storage Used"] == str(524288 * 4096)
+    assert "Storage Allocation Unit" not in custom
+
+
+@pytest.mark.asyncio
+async def test_server_storage_raw_without_allocation_unit():
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds()
+    extra_binds = [
+        FakeVarBind("1.3.6.1.2.1.25.3.3.1.2.1", "45"),
+        FakeVarBind("1.3.6.1.2.1.25.2.3.1.5.1", "1048576"),
+        FakeVarBind("1.3.6.1.2.1.25.2.3.1.6.1", "524288"),
+    ]
+    with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
+        first_response=(None, None, None, sys_binds),
+        second_response=(None, None, None, extra_binds),
+    )):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            result = await fetch_snmp_data(
+                device_ip="10.0.0.27", snmp_version="v2c",
+                community="public", device_type="Server",
+            )
+    assert result is not None
+    custom = json.loads(result["custom_data"])
+    # Without an allocation-unit OID, label the raw counts explicitly rather than
+    # letting the UI/PDF format allocation units as bytes.
+    assert custom["Storage Total"] == "1048576 allocation units"
+    assert custom["Storage Used"] == "524288 allocation units"
 
 
 @pytest.mark.asyncio
@@ -616,8 +645,8 @@ async def test_wlc_client_count_and_ap_count():
     from core.snmp_engine import fetch_snmp_data
     sys_binds = _make_sys_varbinds()
     extra_binds = [
-        FakeVarBind("1.3.6.1.4.1.14179.2.1.1.1.0", "125"),
-        FakeVarBind("1.3.6.1.4.1.14179.2.1.1.1.19", "8"),
+        FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.12.0", "125"),
+        FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.4.0", "8"),
     ]
     with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
         first_response=(None, None, None, sys_binds),
@@ -634,16 +663,58 @@ async def test_wlc_client_count_and_ap_count():
 
 
 @pytest.mark.asyncio
-async def test_wlc_client_count_fallback_oid():
+async def test_wlc_old_bogus_oids_ignored_and_ap_oid_not_client_count():
     from core.snmp_engine import fetch_snmp_data
+
+    async def mock_next_cmd(*args, **kwargs):
+        # Out-of-column row ends the walk with no results
+        async def _inner():
+            return (None, None, None, [[FakeVarBind("1.3.6.1.4.1.14179.2.1.1.1.39.1", "0")]])
+        return _inner()
+
     sys_binds = _make_sys_varbinds()
     extra_binds = [
-        FakeVarBind("1.3.6.1.4.1.14179.2.1.1.1.38", "50"),
+        FakeVarBind("1.3.6.1.4.1.14179.2.1.1.1.0", "125"),
+        FakeVarBind("1.3.6.1.4.1.14179.2.1.1.1.19", "8"),
+        FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.4.0", "7"),
     ]
     with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
         first_response=(None, None, None, sys_binds),
         second_response=(None, None, None, extra_binds),
-    )):
+    )), patch("core.snmp_engine.nextCmd", side_effect=mock_next_cmd):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            result = await fetch_snmp_data(
+                device_ip="10.0.0.21", snmp_version="v2c",
+                community="public", device_type="Wireless Controller (WLC)",
+            )
+    assert result is not None
+    assert "client_count" not in result
+    assert result["ap_count"] == 7
+
+
+@pytest.mark.asyncio
+async def test_wlc_client_count_table_walk_fallback():
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds()
+    walk_calls = []
+
+    async def mock_next_cmd(*args, **kwargs):
+        walk_calls.append(args)
+        rows = [
+            ("1.3.6.1.4.1.14179.2.1.1.1.38.1", "30"),
+            ("1.3.6.1.4.1.14179.2.1.1.1.38.2", "20"),
+            ("1.3.6.1.4.1.14179.2.1.1.1.39.1", "999"),
+        ]
+        oid, val = rows[min(len(walk_calls) - 1, len(rows) - 1)]
+
+        async def _inner():
+            return (None, None, None, [[FakeVarBind(oid, val)]])
+        return _inner()
+
+    with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
+        first_response=(None, None, None, sys_binds),
+        second_response=(None, None, None, []),
+    )), patch("core.snmp_engine.nextCmd", side_effect=mock_next_cmd):
         with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
             result = await fetch_snmp_data(
                 device_ip="10.0.0.20", snmp_version="v2c",
@@ -651,26 +722,49 @@ async def test_wlc_client_count_fallback_oid():
             )
     assert result is not None
     assert result["client_count"] == 50
+    assert len(walk_calls) == 3
 
 
 @pytest.mark.asyncio
-async def test_wlc_client_count_third_fallback_oid():
+async def test_wlc_scalar_client_count_skips_table_walk():
     from core.snmp_engine import fetch_snmp_data
     sys_binds = _make_sys_varbinds()
     extra_binds = [
-        FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.4.0", "30"),
+        FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.12.0", "12"),
     ]
+    walk_calls = []
+
+    async def record_next_cmd(*args, **kwargs):
+        walk_calls.append(args)
+
+        async def _inner():
+            return (None, None, None, [])
+        return _inner()
+
     with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
         first_response=(None, None, None, sys_binds),
         second_response=(None, None, None, extra_binds),
-    )):
+    )), patch("core.snmp_engine.nextCmd", side_effect=record_next_cmd):
         with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
             result = await fetch_snmp_data(
-                device_ip="10.0.0.21", snmp_version="v2c",
+                device_ip="10.0.0.28", snmp_version="v2c",
                 community="public", device_type="Wireless Controller (WLC)",
             )
     assert result is not None
-    assert result["client_count"] == 30
+    assert result["client_count"] == 12
+    assert walk_calls == []
+
+
+def test_snmp_oids_include_instances_and_correct_wlc_scalars():
+    from core import snmp_engine as se
+    assert se.SNMP_OID_SYSNAME.endswith(".0")
+    assert se.SNMP_OID_SYSDESCR.endswith(".0")
+    assert se.SNMP_OID_SYSUPTIME.endswith(".0")
+    assert se.SNMP_OID_SYSCONTACT.endswith(".0")
+    assert se.SNMP_OID_SYSLOCATION.endswith(".0")
+    assert se.SNMP_OID_WLC_CLIENT_COUNT == "1.3.6.1.4.1.9.9.618.1.8.12.0"
+    assert se.SNMP_OID_WLC_AP_COUNT == "1.3.6.1.4.1.9.9.618.1.8.4.0"
+    assert se.SNMP_OID_WLC_PER_WLAN_CLIENTS == "1.3.6.1.4.1.14179.2.1.1.1.38"
 
 
 @pytest.mark.asyncio

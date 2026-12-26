@@ -17,11 +17,11 @@ Welcome to the documentation for the Network Monitoring System. This system moni
   - HTML structure and dark NOC style system.
   - SPA controller logic (`app.js`), page routing, and SSE listener.
   - Dashboard analytics, interactive topology map, and sound alarm systems.
-  - Details panel showing real-time SNMP SysInfo and SNMP Asset data (Connected Client Counts / Hardware Serial Numbers).
+  - Details panel showing the on-demand SNMP snapshot with manual Refresh (last fetched time, WLC client/AP counts, serial number, formatted device metrics).
 
 - [3. Backend Core Documentation](backend.md)
   - Initialization flows, elevation guards, and port conflicts checks.
   - Database schema models and performance-tuned SQLite WAL configs.
-  - ICMP and SNMP background worker threads.
+  - ICMP background worker threads and an on-demand SNMP query engine.
   - Anti-flapping alert state debouncer.
   - API routers and ReportLab PDF compilation module.

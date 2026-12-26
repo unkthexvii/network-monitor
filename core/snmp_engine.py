@@ -3,29 +3,25 @@ import asyncio
 import logging
 import json
 import time
-from datetime import datetime, timezone
 from pysnmp.hlapi.asyncio import (
-    SnmpEngine, getCmd, CommunityData,
+    SnmpEngine, getCmd, nextCmd, CommunityData,
     UdpTransportTarget, ContextData, ObjectType, ObjectIdentity,
     UsmUserData, usmHMACMD5AuthProtocol, usmDESPrivProtocol,
     usmHMACSHAAuthProtocol, usmAesCfb128Protocol
 )
 
-from database.session import async_session
-from database.models import Device, DeviceStatus
-
 logger = logging.getLogger("SNMPEngine")
 
-# Pre-resolved numeric OIDs — using numeric strings bypasses MIB loading,
-# preventing unbounded MibBuilder cache growth over time.
-# SNMPv2-MIB numeric equivalents:
-SNMP_OID_SYSNAME = "1.3.6.1.2.1.1.5"
-SNMP_OID_SYSDESCR = "1.3.6.1.2.1.1.1"
-SNMP_OID_SYSUPTIME = "1.3.6.1.2.1.1.3"
-SNMP_OID_SYSCONTACT = "1.3.6.1.2.1.1.4"
-SNMP_OID_SYSLOCATION = "1.3.6.1.2.1.1.6"
+# Pre-resolved numeric OIDs (including scalar instance .0 / row index).
+# Using numeric strings bypasses MIB lookups on responses.
+# SNMPv2-MIB scalars:
+SNMP_OID_SYSNAME = "1.3.6.1.2.1.1.5.0"
+SNMP_OID_SYSDESCR = "1.3.6.1.2.1.1.1.0"
+SNMP_OID_SYSUPTIME = "1.3.6.1.2.1.1.3.0"
+SNMP_OID_SYSCONTACT = "1.3.6.1.2.1.1.4.0"
+SNMP_OID_SYSLOCATION = "1.3.6.1.2.1.1.6.0"
 
-# Base OIDs for all SNMP devices
+# Base asset OIDs for all SNMP devices
 SNMP_OID_IFNUMBER = "1.3.6.1.2.1.2.1.0"
 SNMP_OID_ENTPHYSICAL_SERIALNUM = "1.3.6.1.2.1.47.1.1.1.1.11.1"
 SNMP_OID_ENTPHYSICAL_MODELNAME = "1.3.6.1.2.1.47.1.1.1.1.13.1"
@@ -36,10 +32,11 @@ SNMP_OID_CISCO_CPU_5MIN = "1.3.6.1.4.1.9.9.109.1.1.1.1.7.1"
 SNMP_OID_CISCO_MEM_USED = "1.3.6.1.4.1.9.9.48.1.1.1.5.1"
 SNMP_OID_CISCO_MEM_FREE = "1.3.6.1.4.1.9.9.48.1.1.1.6.1"
 SNMP_OID_CISCO_TEMP = "1.3.6.1.4.1.9.9.13.1.3.1.3.1"
-SNMP_OID_WLC_CLIENT_COUNT = "1.3.6.1.4.1.14179.2.1.1.1.0"
-SNMP_OID_WLC_CLIENT_COUNT_ALT = "1.3.6.1.4.1.14179.2.1.1.1.38"
-SNMP_OID_WLC_CLIENT_COUNT_ALT2 = "1.3.6.1.4.1.9.9.618.1.8.4.0"
-SNMP_OID_WLC_AP_COUNT = "1.3.6.1.4.1.14179.2.1.1.1.19"
+# Cisco WLC (AireOS) scalars
+SNMP_OID_WLC_CLIENT_COUNT = "1.3.6.1.4.1.9.9.618.1.8.12.0"
+SNMP_OID_WLC_AP_COUNT = "1.3.6.1.4.1.9.9.618.1.8.4.0"
+# Per-WLAN client count table column (walked and summed as fallback)
+SNMP_OID_WLC_PER_WLAN_CLIENTS = "1.3.6.1.4.1.14179.2.1.1.1.38"
 SNMP_OID_UPS_BATTERY_STATUS = "1.3.6.1.2.1.33.1.2.1.0"
 SNMP_OID_UPS_BATTERY_CHARGE = "1.3.6.1.2.1.33.1.2.4.0"
 SNMP_OID_PRINTER_TONER = "1.3.6.1.2.1.43.11.1.1.9.1.1"
@@ -48,11 +45,17 @@ SNMP_OID_PRINTER_NAME = "1.3.6.1.2.1.43.5.1.1.17.1"
 SNMP_OID_SERVER_CPU_LOAD = "1.3.6.1.2.1.25.3.3.1.2.1"
 SNMP_OID_SERVER_STORAGE_TOTAL = "1.3.6.1.2.1.25.2.3.1.5.1"
 SNMP_OID_SERVER_STORAGE_USED = "1.3.6.1.2.1.25.2.3.1.6.1"
+SNMP_OID_SERVER_STORAGE_ALLOC_UNIT = "1.3.6.1.2.1.25.2.3.1.4.1"
+
+SNMP_TIMEOUT = 2
+SNMP_RETRIES = 1
+SNMP_MAX_WLAN_ROWS = 512
+_SNMP_EXCEPTION_CLASSES = ("NoSuchObject", "NoSuchInstance", "EndOfMibView")
 
 
 # ── Global Singleton SnmpEngine ──
 # PySNMP is designed for engine reuse, not create-destroy. Creating a new
-# SnmpEngine every poll cycle loads 5 core MIB modules each time and
+# SnmpEngine every SNMP fetch loads core MIB modules each time and
 # accumulates unbounded state (nextid.Integer bank, LCD caches, MibBuilder).
 # A single shared engine avoids this entirely. Periodic reset via
 # reset_snmp_engine() properly releases accumulated state using the
@@ -62,7 +65,7 @@ SNMP_OID_SERVER_STORAGE_USED = "1.3.6.1.2.1.25.2.3.1.6.1"
 #   3. getMibBuilder().unloadModules() — frees MibBuilder cache
 #   4. cache.clear() — clears user context (MibViewController, LCD)
 #
-# The asyncio.Lock prevents concurrent reset + poll_cycle races.
+# The asyncio.Lock prevents concurrent reset + fetch races.
 # Concurrent getCmd calls on the shared engine are safe — PySNMP creates
 # ad-hoc transport sessions internally.
 
@@ -83,7 +86,8 @@ async def reset_snmp_engine():
     """Reset the global SnmpEngine using PySNMP's documented cleanup APIs.
 
     Frees accumulated state (MibBuilder cache, transport sockets, LCD caches).
-    Called by the scheduler every 23h to prevent long-term memory growth.
+    Called by the scheduler's memory cleanup when RSS exceeds the safety
+    threshold, and on application shutdown.
     """
     global _snmp_engine
     old = _snmp_engine
@@ -129,10 +133,98 @@ async def reset_snmp_engine():
         logger.info("SNMP engine reset complete — new engine created")
 
 
-async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None, v3_auth=None, v3_priv=None, device_type=None, device_name=None, engine=None):
+def _safe_int(val_str):
+    """Parse an SNMP integer value, returning None if it is not numeric."""
+    try:
+        return int(val_str)
+    except (TypeError, ValueError):
+        return None
+
+
+def _oid_tuple(oid):
+    """Convert a dotted OID string to a tuple of ints for ordering checks."""
+    try:
+        return tuple(int(part) for part in oid.split("."))
+    except (AttributeError, ValueError):
+        return None
+
+
+def _is_snmp_exception(value) -> bool:
+    return value.__class__.__name__ in _SNMP_EXCEPTION_CLASSES
+
+
+def _format_storage_value(raw_val, alloc_unit):
+    """Convert hrStorage allocation-unit counts to bytes when possible.
+
+    Falls back to explicitly labelled allocation units so raw counts are
+    never mistaken for bytes.
     """
-    Fetches sysName, sysDescr, and sysUpTime from the target device.
-    Uses the global singleton SnmpEngine (passed by caller or resolved lazily).
+    try:
+        count = int(raw_val)
+    except (TypeError, ValueError):
+        return raw_val
+    if alloc_unit and alloc_unit > 0:
+        return str(count * alloc_unit)
+    return f"{count} allocation units"
+
+
+async def _walk_wlc_client_count(engine, auth_data, device_ip):
+    """Sum per-WLAN client counts by walking the table column via GETNEXT.
+
+    Fallback for controllers that do not expose the scalar total client OID.
+    Returns the summed count, or None when the column is unavailable.
+    """
+    column = SNMP_OID_WLC_PER_WLAN_CLIENTS
+    current_oid = column
+    current_tuple = _oid_tuple(column)
+    total = 0
+    found = False
+    try:
+        target = UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES)
+        for _ in range(SNMP_MAX_WLAN_ROWS):
+            result = await nextCmd(
+                engine,
+                auth_data,
+                target,
+                ContextData(),
+                ObjectType(ObjectIdentity(current_oid)),
+                lookupMib=False,
+            )
+            errorIndication, errorStatus, _errorIndex, var_bind_table = await result
+            if errorIndication or errorStatus or not var_bind_table:
+                break
+            try:
+                var_bind = var_bind_table[0][0]
+            except (IndexError, TypeError):
+                break
+            oid = var_bind[0].prettyPrint()
+            val = var_bind[1]
+            if _is_snmp_exception(val):
+                break
+            if not oid.startswith(column + "."):
+                break
+
+            oid_tuple = _oid_tuple(oid)
+            if oid_tuple is not None and current_tuple is not None and oid_tuple <= current_tuple:
+                break
+
+            count = _safe_int(val.prettyPrint())
+            if count is not None:
+                total += count
+                found = True
+
+            current_oid = oid
+            current_tuple = oid_tuple
+    except Exception as e:
+        logger.debug(f"SNMP WLC table walk failed for {device_ip}: {e}")
+        return None
+    return total if found else None
+
+
+async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None, v3_auth=None, v3_priv=None, device_type=None, device_name=None, engine=None):
+    """Fetch SNMP sysInfo and device-type telemetry on demand.
+
+    Returns a dict of parsed values, or None on failure/timeout.
     """
     auth_data = None
     if snmp_version == "v2c" and community:
@@ -163,7 +255,7 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
         _result = await getCmd(
             engine,
             auth_data,
-            UdpTransportTarget((device_ip, 161), timeout=2, retries=1),
+            UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES),
             ContextData(),
             ObjectType(ObjectIdentity(SNMP_OID_SYSNAME)),
             ObjectType(ObjectIdentity(SNMP_OID_SYSDESCR)),
@@ -184,27 +276,31 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
         else:
             logger.debug(f"SNMP OK {device_ip} ({t_elapsed:.1f}s)")
             result = {}
+            sys_field_map = {
+                SNMP_OID_SYSNAME: "sys_name",
+                SNMP_OID_SYSDESCR: "sys_descr",
+                SNMP_OID_SYSCONTACT: "sys_contact",
+                SNMP_OID_SYSLOCATION: "sys_location",
+            }
             for varBind in varBinds:
                 oid = varBind[0].prettyPrint()
-                val = varBind[1].prettyPrint()
-                if oid.startswith(SNMP_OID_SYSNAME + "."):
-                    result['sys_name'] = val
-                elif oid.startswith(SNMP_OID_SYSCONTACT + "."):
-                    result['sys_contact'] = val
-                elif oid.startswith(SNMP_OID_SYSLOCATION + "."):
-                    result['sys_location'] = val
-                elif oid.startswith(SNMP_OID_SYSDESCR + "."):
-                    result['sys_descr'] = val
-                elif oid.startswith(SNMP_OID_SYSUPTIME + "."):
-                    try:
-                        ticks = int(varBind[1])
+                val = varBind[1]
+                if _is_snmp_exception(val):
+                    continue
+                val_str = val.prettyPrint()
+                field = sys_field_map.get(oid)
+                if field:
+                    result[field] = val_str
+                elif oid == SNMP_OID_SYSUPTIME:
+                    ticks = _safe_int(val_str)
+                    if ticks is None:
+                        result["sys_uptime"] = val_str
+                    else:
                         seconds = ticks / 100.0
                         m, s = divmod(seconds, 60)
                         h, m = divmod(m, 60)
                         d, h = divmod(h, 24)
-                        result['sys_uptime'] = f"{int(d)}d {int(h):02d}:{int(m):02d}:{int(s):02d}"
-                    except Exception:
-                        result['sys_uptime'] = val
+                        result["sys_uptime"] = f"{int(d)}d {int(h):02d}:{int(m):02d}:{int(s):02d}"
 
             # ── Base OIDs for ALL SNMP devices ──
             extra_oids = []
@@ -229,8 +325,6 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
 
             if is_wlc:
                 extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_CLIENT_COUNT)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_CLIENT_COUNT_ALT)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_CLIENT_COUNT_ALT2)))
                 extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_AP_COUNT)))
 
             if is_ups:
@@ -246,212 +340,107 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
                 extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_SERVER_CPU_LOAD)))
                 extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_SERVER_STORAGE_TOTAL)))
                 extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_SERVER_STORAGE_USED)))
+                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_SERVER_STORAGE_ALLOC_UNIT)))
 
+            extra_indication = None
             if extra_oids:
                 _res2 = await getCmd(
                     engine,
                     auth_data,
-                    UdpTransportTarget((device_ip, 161), timeout=2, retries=1),
+                    UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES),
                     ContextData(),
                     *extra_oids,
                     lookupMib=False,
                 )
                 e_Ind, e_Stat, e_Idx, e_Binds = await _res2
+                extra_indication = e_Ind
                 if not e_Ind and not e_Stat:
                     custom_data = {}
+                    storage_total_raw = None
+                    storage_used_raw = None
+                    storage_alloc_unit = None
                     for varBind in e_Binds:
                         oid = varBind[0].prettyPrint()
                         val = varBind[1]
-                        cls = val.__class__.__name__
-                        if cls not in ('NoSuchObject', 'NoSuchInstance', 'EndOfMibView'):
-                            val_str = val.prettyPrint()
-                            # ── Base OIDs ──
-                            if oid.endswith(SNMP_OID_IFNUMBER):
-                                custom_data['Interfaces'] = val_str
-                            elif oid.endswith(SNMP_OID_ENTPHYSICAL_SERIALNUM):
-                                result['serial_number'] = val_str
-                            elif oid.endswith(SNMP_OID_ENTPHYSICAL_MODELNAME):
-                                custom_data['Model Name'] = val_str
-                            elif oid.endswith(SNMP_OID_ENTPHYSICAL_NAME):
-                                custom_data['Chassis Name'] = val_str
-                            # ── WLC client count (first match wins) ──
-                            elif oid.endswith(SNMP_OID_WLC_CLIENT_COUNT):
-                                try: result['client_count'] = int(val_str)
-                                except (ValueError, TypeError) as e: logger.debug(f"SNMP parse client_count for {device_ip}: {e}")
-                            elif oid.endswith(SNMP_OID_WLC_CLIENT_COUNT_ALT) and 'client_count' not in result:
-                                try: result['client_count'] = int(val_str)
-                                except (ValueError, TypeError) as e: logger.debug(f"SNMP parse client_count for {device_ip}: {e}")
-                            elif oid.endswith(SNMP_OID_WLC_CLIENT_COUNT_ALT2) and 'client_count' not in result:
-                                try: result['client_count'] = int(val_str)
-                                except (ValueError, TypeError) as e: logger.debug(f"SNMP parse client_count for {device_ip}: {e}")
-                            # ── WLC AP count ──
-                            elif oid.endswith(SNMP_OID_WLC_AP_COUNT):
-                                try: result['ap_count'] = int(val_str)
-                                except (ValueError, TypeError) as e: logger.debug(f"SNMP parse ap_count for {device_ip}: {e}")
-                            # ── Switch/router (Cisco) ──
-                            elif oid.endswith(SNMP_OID_CISCO_CPU_5MIN):
-                                custom_data['CPU 5min %'] = val_str
-                            elif oid.endswith(SNMP_OID_CISCO_MEM_USED):
-                                custom_data['Mem Used'] = val_str
-                            elif oid.endswith(SNMP_OID_CISCO_MEM_FREE):
-                                custom_data['Mem Free'] = val_str
-                            elif oid.endswith(SNMP_OID_CISCO_TEMP):
-                                custom_data['Temperature'] = val_str
-                            # ── UPS ──
-                            elif oid.endswith(SNMP_OID_UPS_BATTERY_STATUS):
-                                status_map = {'1': 'Unknown', '2': 'Normal', '3': 'Low', '4': 'Depleted'}
-                                custom_data['Battery Status'] = status_map.get(val_str, f"Code {val_str}")
-                            elif oid.endswith(SNMP_OID_UPS_BATTERY_CHARGE):
-                                custom_data['Battery Level'] = f"{val_str}%"
-                            # ── Printer ──
-                            elif oid.endswith(SNMP_OID_PRINTER_TONER):
-                                custom_data['Toner Level'] = f"{val_str}%"
-                            elif oid.endswith(SNMP_OID_PRINTER_PAGES):
-                                custom_data['Pages Printed'] = val_str
-                            elif oid.endswith(SNMP_OID_PRINTER_NAME):
-                                custom_data['Printer Name'] = val_str
-                            # ── Server ──
-                            elif oid.endswith(SNMP_OID_SERVER_CPU_LOAD):
-                                custom_data['CPU Load %'] = f"{val_str}%"
-                            elif oid.endswith(SNMP_OID_SERVER_STORAGE_TOTAL):
-                                custom_data['Storage Total'] = val_str
-                            elif oid.endswith(SNMP_OID_SERVER_STORAGE_USED):
-                                custom_data['Storage Used'] = val_str
+                        if _is_snmp_exception(val):
+                            logger.debug(f"SNMP OID skipped for {device_ip}: {oid} = {val.__class__.__name__}")
+                            continue
+                        val_str = val.prettyPrint()
+
+                        # ── Base OIDs ──
+                        if oid == SNMP_OID_IFNUMBER:
+                            custom_data['Interfaces'] = val_str
+                        elif oid == SNMP_OID_ENTPHYSICAL_SERIALNUM:
+                            result['serial_number'] = val_str
+                        elif oid == SNMP_OID_ENTPHYSICAL_MODELNAME:
+                            custom_data['Model Name'] = val_str
+                        elif oid == SNMP_OID_ENTPHYSICAL_NAME:
+                            custom_data['Chassis Name'] = val_str
+                        # ── WLC scalars ──
+                        elif oid == SNMP_OID_WLC_CLIENT_COUNT:
+                            count = _safe_int(val_str)
+                            if count is not None:
+                                result['client_count'] = count
+                            else:
+                                logger.debug(f"SNMP parse client_count for {device_ip}: {val_str!r}")
+                        elif oid == SNMP_OID_WLC_AP_COUNT:
+                            count = _safe_int(val_str)
+                            if count is not None:
+                                result['ap_count'] = count
+                            else:
+                                logger.debug(f"SNMP parse ap_count for {device_ip}: {val_str!r}")
+                        # ── Switch/router (Cisco) ──
+                        elif oid == SNMP_OID_CISCO_CPU_5MIN:
+                            custom_data['CPU 5min %'] = val_str
+                        elif oid == SNMP_OID_CISCO_MEM_USED:
+                            custom_data['Mem Used'] = val_str
+                        elif oid == SNMP_OID_CISCO_MEM_FREE:
+                            custom_data['Mem Free'] = val_str
+                        elif oid == SNMP_OID_CISCO_TEMP:
+                            custom_data['Temperature'] = val_str
+                        # ── UPS ──
+                        elif oid == SNMP_OID_UPS_BATTERY_STATUS:
+                            status_map = {'1': 'Unknown', '2': 'Normal', '3': 'Low', '4': 'Depleted'}
+                            custom_data['Battery Status'] = status_map.get(val_str, f"Code {val_str}")
+                        elif oid == SNMP_OID_UPS_BATTERY_CHARGE:
+                            custom_data['Battery Level'] = f"{val_str}%"
+                        # ── Printer ──
+                        elif oid == SNMP_OID_PRINTER_TONER:
+                            custom_data['Toner Level'] = f"{val_str}%"
+                        elif oid == SNMP_OID_PRINTER_PAGES:
+                            custom_data['Pages Printed'] = val_str
+                        elif oid == SNMP_OID_PRINTER_NAME:
+                            custom_data['Printer Name'] = val_str
+                        # ── Server ──
+                        elif oid == SNMP_OID_SERVER_CPU_LOAD:
+                            custom_data['CPU Load %'] = f"{val_str}%"
+                        elif oid == SNMP_OID_SERVER_STORAGE_TOTAL:
+                            storage_total_raw = val_str
+                        elif oid == SNMP_OID_SERVER_STORAGE_USED:
+                            storage_used_raw = val_str
+                        elif oid == SNMP_OID_SERVER_STORAGE_ALLOC_UNIT:
+                            storage_alloc_unit = _safe_int(val_str)
                         else:
-                            logger.debug(f"SNMP OID skipped for {device_ip}: {oid} = {cls}")
+                            logger.debug(f"SNMP unmatched OID for {device_ip}: {oid}")
+
+                    # hrStorageSize/hrStorageUsed are counts of allocation units.
+                    # Convert to bytes when the allocation unit is available.
+                    if storage_total_raw is not None:
+                        custom_data['Storage Total'] = _format_storage_value(storage_total_raw, storage_alloc_unit)
+                    if storage_used_raw is not None:
+                        custom_data['Storage Used'] = _format_storage_value(storage_used_raw, storage_alloc_unit)
+
                     if custom_data:
                         result['custom_data'] = json.dumps(custom_data)
+
+            # WLC fallback: sum per-WLAN clients when the scalar total is absent.
+            # Skip if the extra GET timed out entirely (device not responding).
+            if is_wlc and "client_count" not in result and not extra_indication:
+                walked_count = await _walk_wlc_client_count(engine, auth_data, device_ip)
+                if walked_count is not None:
+                    result['client_count'] = walked_count
 
             return result
     except Exception as e:
         logger.error(f"SNMP Exception for {device_ip}: {e}", exc_info=True)
         return None
-
-
-from sqlalchemy import select
-
-async def poll_all_devices():
-    """
-    Runs an SNMP poll against all enabled devices that have SNMP configured.
-    Uses the global singleton SnmpEngine (reused across all poll cycles).
-    """
-    try:
-        async with async_session() as db:
-            result = await db.execute(
-                select(Device).where(
-                    Device.enabled == True,
-                    Device.snmp_version.in_(["v2c", "v3"])
-                )
-            )
-            devices = result.scalars().all()
-            logger.info(f"SNMP POLL START: {len(devices)} device(s)")
-
-            if not devices:
-                return
-
-            sem = asyncio.Semaphore(50)
-            snmp_engine = await get_snmp_engine()
-
-            async def sem_fetch(*args, **kwargs):
-                async with sem:
-                    return await fetch_snmp_data(*args, **kwargs)
-
-            tasks = []
-            for device in devices:
-                tasks.append(
-                    sem_fetch(
-                        device_ip=device.ip_address,
-                        snmp_version=device.snmp_version,
-                        community=device.snmp_community,
-                        v3_user=device.snmp_v3_user,
-                        v3_auth=device.snmp_v3_auth,
-                        v3_priv=device.snmp_v3_priv,
-                        device_type=device.device_type,
-                        device_name=device.name,
-                        engine=snmp_engine
-                    )
-                )
-
-            SNMP_POLL_TIMEOUT_1 = 30.0
-            SNMP_POLL_TIMEOUT_2 = 60.0
-
-            done, pending = await asyncio.wait(tasks, timeout=SNMP_POLL_TIMEOUT_1)
-
-            if pending:
-                timed_out_ips = [
-                    devices[i].ip_address
-                    for i, t in enumerate(tasks) if t in pending
-                ]
-                logger.warning(
-                    f"SNMP poll: {len(pending)}/{len(devices)} device(s) timed out "
-                    f"after {SNMP_POLL_TIMEOUT_1}s — retrying with "
-                    f"{SNMP_POLL_TIMEOUT_2}s timeout. Affected: {timed_out_ips[:10]}"
-                )
-                retry_done, retry_pending = await asyncio.wait(
-                    pending, timeout=SNMP_POLL_TIMEOUT_2
-                )
-                done = done | retry_done
-
-                if retry_pending:
-                    still_pending_ips = [
-                        devices[i].ip_address
-                        for i, t in enumerate(tasks) if t in retry_pending
-                    ]
-                    logger.error(
-                        f"SNMP poll: {len(retry_pending)} device(s) still unreachable "
-                        f"after retry. IPs: {still_pending_ips[:10]}"
-                    )
-                    for task in retry_pending:
-                        task.cancel()
-                    await asyncio.gather(*retry_pending, return_exceptions=True)
-
-            results = []
-            for task in tasks:
-                if task in done:
-                    try:
-                        results.append(task.result())
-                    except asyncio.CancelledError:
-                        results.append(None)
-                    except Exception:
-                        results.append(None)
-                else:
-                    results.append(None)
-
-            # Log per-cycle summary (one line instead of 2N per-device lines)
-            snmp_ok = sum(1 for r in results if isinstance(r, dict))
-            snmp_fail = len(results) - snmp_ok
-            logger.info(f"SNMP POLL DONE: {snmp_ok} OK, {snmp_fail} failed, {len(devices)} total")
-
-            # Fetch all DeviceStatus records in chunked queries to avoid SQLite's 999-variable limit
-            device_ids = [d.id for d, r in zip(devices, results) if isinstance(r, dict)]
-            if device_ids:
-                status_map = {}
-                CHUNK_SIZE = 500
-                for i in range(0, len(device_ids), CHUNK_SIZE):
-                    chunk = device_ids[i:i + CHUNK_SIZE]
-                    status_records_result = await db.execute(
-                        select(DeviceStatus).where(DeviceStatus.device_id.in_(chunk))
-                    )
-                    for s in status_records_result.scalars().all():
-                        status_map[s.device_id] = s
-
-                for device, data in zip(devices, results):
-                    if isinstance(data, dict):
-                        status = status_map.get(device.id)
-                        if status:
-                            if 'sys_name' in data: status.sys_name = data.get('sys_name')
-                            if 'sys_contact' in data: status.sys_contact = data.get('sys_contact')
-                            if 'sys_location' in data: status.sys_location = data.get('sys_location')
-                            if 'sys_descr' in data: status.sys_descr = data.get('sys_descr')
-                            if 'sys_uptime' in data: status.sys_uptime = data.get('sys_uptime')
-                            if 'client_count' in data: status.client_count = data.get('client_count')
-                            if 'ap_count' in data: status.ap_count = data.get('ap_count')
-                            if 'serial_number' in data: status.serial_number = data.get('serial_number')
-                            if 'custom_data' in data: status.snmp_custom_data = data.get('custom_data')
-
-            await db.commit()
-    except asyncio.CancelledError:
-        logger.info("SNMP poll cycle cancelled")
-        raise
-    except Exception as e:
-        logger.error(f"Error in SNMP poll cycle: {type(e).__name__}: {e}")

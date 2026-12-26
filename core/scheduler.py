@@ -768,8 +768,6 @@ async def memory_cleanup():
 
 
 def start_scheduler():
-    from core.snmp_engine import poll_all_devices
-
     # Schedule the ping polling every 1 second
     scheduler.add_job(schedule_pings, 'interval', seconds=1, id='ping_poller')
 
@@ -781,9 +779,6 @@ def start_scheduler():
 
     # Truncate WAL every 5 minutes
     scheduler.add_job(run_wal_checkpoint, 'interval', minutes=5, id='wal_checkpoint')
-
-    # SNMP Polling every 5 minutes
-    scheduler.add_job(poll_all_devices, 'interval', minutes=5, id='snmp_poller')
 
     # Daily database cleanup at 2 AM (creates verified backup, archives, prunes old archives)
     scheduler.add_job(cleanup_old_data, 'cron', hour=2, minute=0, id='db_cleanup')
@@ -805,7 +800,7 @@ def start_scheduler():
     scheduler.add_job(memory_cleanup, 'interval', minutes=5, id='memory_cleanup')
 
     scheduler.start()
-    logger.info("Scheduler started: ping_poller (1s), minute_aggregator (1m), cache_refresh (30s), wal_checkpoint (5m), snmp_poller (5m), memory_cleanup (5m, includes SNMP engine reset on RSS > 300MB), db_cleanup (daily 2AM, backup + archive prune), db_vacuum (Sun 3AM), db_integrity_check (Sun 4AM), log_purge (1h)")
+    logger.info("Scheduler started: ping_poller (1s), minute_aggregator (1m), cache_refresh (30s), wal_checkpoint (5m), memory_cleanup (5m, includes SNMP engine reset on RSS > 300MB), db_cleanup (daily 2AM, backup + archive prune), db_vacuum (Sun 3AM), db_integrity_check (Sun 4AM), log_purge (1h)")
 
 def shutdown_scheduler():
     """Gracefully shut down the scheduler and release all resources."""

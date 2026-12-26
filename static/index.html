@@ -723,33 +723,16 @@
             </div>
 
             <div class="mb-4" id="snmpDetailsSection" style="display: none;">
-                <h6 class="text-secondary mb-3" style="font-size: 0.8rem; letter-spacing: 1px;">SNMP SYSTEM INFO</h6>
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="text-secondary mb-0" style="font-size: 0.8rem; letter-spacing: 1px;">SNMP DETAILS</h6>
+                    <button type="button" id="btnRefreshSnmp" class="btn btn-outline-secondary btn-sm py-1 px-2" style="font-size: 0.72rem;" title="Fetch fresh SNMP data from the device">
+                        <i class="bi bi-arrow-clockwise"></i> Refresh
+                    </button>
+                </div>
+                <div class="text-secondary mb-2" id="detailSnmpUpdated" style="font-size: 0.7rem;"></div>
                 <div class="bg-black p-3 rounded border" style="border-color: #222 !important;">
-                    <div class="text-secondary mb-1" style="font-size: 0.75rem;">SYSTEM NAME</div>
-                    <div class="text-white mb-3" id="detailSnmpName" style="font-size: 0.9rem;">--</div>
-                    <div class="text-secondary mb-1" style="font-size: 0.75rem;">CONTACT</div>
-                    <div class="text-white mb-3" id="detailSnmpContact" style="font-size: 0.9rem;">--</div>
-                    <div class="text-secondary mb-1" style="font-size: 0.75rem;">LOCATION</div>
-                    <div class="text-white mb-3" id="detailSnmpLocation" style="font-size: 0.9rem;">--</div>
-                    <div class="text-secondary mb-1" style="font-size: 0.75rem;">SYSTEM UPTIME</div>
-                    <div class="text-white mb-3" id="detailSnmpUptime" style="font-size: 0.9rem;">--</div>
-                    <div class="text-secondary mb-1" style="font-size: 0.75rem;">DESCRIPTION</div>
-                    <div class="text-white mb-3" id="detailSnmpDescr" style="font-size: 0.85rem; font-family: monospace; white-space: pre-wrap;">--</div>
-                    <div id="snmpAssetSection" style="display: none;">
-                        <div id="snmpClientCountBlock">
-                            <div class="text-secondary mb-1" style="font-size: 0.75rem;">CLIENT COUNT (WLC)</div>
-                            <div class="text-white mb-3" id="detailSnmpClientCount" style="font-size: 0.9rem;">--</div>
-                        </div>
-                        <div id="snmpApCountBlock">
-                            <div class="text-secondary mb-1" style="font-size: 0.75rem;">AP COUNT (WLC)</div>
-                            <div class="text-white mb-3" id="detailSnmpApCount" style="font-size: 0.9rem;">--</div>
-                        </div>
-                        <div id="snmpSerialNumBlock">
-                            <div class="text-secondary mb-1" style="font-size: 0.75rem;">SERIAL NUMBER</div>
-                            <div class="text-white" id="detailSnmpSerialNum" style="font-size: 0.9rem;">--</div>
-                        </div>
-                        <div id="dynamicSnmpFields"></div>
-                    </div>
+                    <div class="text-secondary fst-italic" id="snmpEmptyState" style="font-size: 0.8rem;">No SNMP data fetched yet. Click Refresh to query the device.</div>
+                    <div id="snmpDataContent" style="display: none;"></div>
                 </div>
             </div>
 
