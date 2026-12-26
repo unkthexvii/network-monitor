@@ -1,5 +1,6 @@
 import sys
 import os
+import re
 import socket
 import shutil
 import traceback
@@ -278,6 +279,18 @@ _PUBLIC_GET_PATHS = frozenset({
     "/api/reports/ui_data",
 })
 
+# Public GET endpoints with a dynamic path segment (numeric device id).
+# Per-device ping stats must stay readable in lock/read-only mode.
+_PUBLIC_GET_PATTERNS = (
+    re.compile(r"^/api/devices/[0-9]+/stats$"),
+)
+
+
+def _is_public_get_path(path: str) -> bool:
+    """Return True when a GET/HEAD/OPTIONS path is always readable."""
+    return path in _PUBLIC_GET_PATHS or any(p.match(path) for p in _PUBLIC_GET_PATTERNS)
+
+
 @app.middleware("http")
 async def auth_guard(request, call_next):
     # Always allow login/logout, readonly toggle, SSE stream, and auth check
@@ -288,7 +301,7 @@ async def auth_guard(request, call_next):
     if request.url.path == "/api/auth/check":
         return await call_next(request)
 
-    if request.method in ("GET", "HEAD", "OPTIONS") and request.url.path in _PUBLIC_GET_PATHS:
+    if request.method in ("GET", "HEAD", "OPTIONS") and _is_public_get_path(request.url.path):
         return await call_next(request)
 
     # Dynamic readonly check — reads from both env var and DB

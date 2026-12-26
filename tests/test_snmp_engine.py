@@ -435,7 +435,8 @@ async def test_wlc_extra_oids_requested():
     assert result is not None
     assert len(call_args_log) == 2
     second_call_oids = call_args_log[1][4:]
-    assert len(second_call_oids) == 7  # 4 base + 3 WLC scalars (AireOS + 9800 AP)
+    # Unknown vendor queries both families: 4 base + 3 Cisco + 4 Aruba scalars
+    assert len(second_call_oids) == 11
 
 
 @pytest.mark.asyncio
@@ -800,6 +801,231 @@ async def test_wlc_scalar_client_count_skips_table_walk():
     assert walk_calls == []
 
 
+@pytest.mark.asyncio
+async def test_wlc_cisco_vendor_queries_only_cisco_scalars():
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds(**{"1.3.6.1.2.1.1.1.0": "Cisco Controller"})
+    call_args_log = []
+
+    async def mock_get_cmd(*args, **kwargs):
+        call_args_log.append(args)
+        async def _inner():
+            if len(call_args_log) == 1:
+                return (None, None, None, sys_binds)
+            return (None, None, None, [
+                FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.12.0", "125"),
+                FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.4.0", "8"),
+            ])
+        return _inner()
+
+    with patch("core.snmp_engine.getCmd", side_effect=mock_get_cmd):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            result = await fetch_snmp_data(
+                device_ip="10.0.0.31", snmp_version="v2c",
+                community="public", device_type="Wireless Controller (WLC)",
+            )
+    assert result is not None
+    assert len(call_args_log) == 2
+    assert len(call_args_log[1][4:]) == 7  # 4 base + 3 Cisco WLC scalars
+    assert result["client_count"] == 125
+    assert result["ap_count"] == 8
+
+
+@pytest.mark.asyncio
+async def test_wlc_aruba_controller_scalars_preferred():
+    from core import snmp_engine as se
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds(**{"1.3.6.1.2.1.1.1.0": "ArubaOS (MODEL: 7210) Aruba 3600"})
+    call_args_log = []
+
+    async def mock_get_cmd(*args, **kwargs):
+        call_args_log.append(args)
+        async def _inner():
+            if len(call_args_log) == 1:
+                return (None, None, None, sys_binds)
+            return (None, None, None, [
+                FakeVarBind(se.SNMP_OID_WLC_AP_COUNT_ARUBA_WLAN, "12"),
+                FakeVarBind(se.SNMP_OID_WLC_CLIENT_COUNT_ARUBA_WLAN, "34"),
+                FakeVarBind(se.SNMP_OID_WLC_AP_COUNT_ARUBA_SWITCH, "99"),
+                FakeVarBind(se.SNMP_OID_WLC_CLIENT_COUNT_ARUBA_SWITCH, "88"),
+            ])
+        return _inner()
+
+    with patch("core.snmp_engine.getCmd", side_effect=mock_get_cmd):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            with patch("core.snmp_engine.nextCmd") as mock_next:
+                with patch("core.snmp_engine.bulkCmd") as mock_bulk:
+                    result = await fetch_snmp_data(
+                        device_ip="10.0.0.32", snmp_version="v2c",
+                        community="public", device_type="Wireless Controller (WLC)",
+                    )
+    assert result is not None
+    assert len(call_args_log) == 2
+    assert len(call_args_log[1][4:]) == 8  # 4 base + 4 Aruba scalars
+    assert result["ap_count"] == 12
+    assert result["client_count"] == 34
+    mock_next.assert_not_called()
+    mock_bulk.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_wlc_aruba_switch_scalars_fallback():
+    from core import snmp_engine as se
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds(**{"1.3.6.1.2.1.1.1.0": "ArubaOS (MODEL: 7010)"})
+
+    async def mock_get_cmd(*args, **kwargs):
+        async def _inner():
+            if len(args) > 5:
+                return (None, None, None, [
+                    FakeVarBindTyped(se.SNMP_OID_WLC_AP_COUNT_ARUBA_WLAN, "", class_name="NoSuchObject"),
+                    FakeVarBindTyped(se.SNMP_OID_WLC_CLIENT_COUNT_ARUBA_WLAN, "", class_name="NoSuchObject"),
+                    FakeVarBind(se.SNMP_OID_WLC_AP_COUNT_ARUBA_SWITCH, "15"),
+                    FakeVarBind(se.SNMP_OID_WLC_CLIENT_COUNT_ARUBA_SWITCH, "77"),
+                ])
+            return (None, None, None, sys_binds)
+        return _inner()
+
+    with patch("core.snmp_engine.getCmd", side_effect=mock_get_cmd):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            result = await fetch_snmp_data(
+                device_ip="10.0.0.33", snmp_version="v2c",
+                community="public", device_type="Controller",
+            )
+    assert result is not None
+    assert result["ap_count"] == 15
+    assert result["client_count"] == 77
+
+
+@pytest.mark.asyncio
+async def test_wlc_aruba_instant_table_counts_fallback():
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds(**{"1.3.6.1.2.1.1.1.0": "ArubaOS (MODEL: IAP-365)"})
+    get_calls = []
+
+    async def mock_get_cmd(*args, **kwargs):
+        get_calls.append(args)
+        async def _inner():
+            if len(get_calls) == 1:
+                return (None, None, None, sys_binds)
+            return (None, None, None, [])
+        return _inner()
+
+    bulk_rows = [
+        # aiClientTable aiClientName rows (2 clients)
+        [
+            [FakeVarBind("1.3.6.1.4.1.14823.2.3.3.1.2.4.1.5.1", "client-one")],
+            [FakeVarBind("1.3.6.1.4.1.14823.2.3.3.1.2.4.1.5.2", "client-two")],
+        ],
+        # Next column ends the client table walk
+        [[FakeVarBind("1.3.6.1.4.1.14823.2.3.3.1.2.4.1.6.1", "Android")]],
+        # aiAccessPointTable aiAPName rows (3 APs)
+        [
+            [FakeVarBind("1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2.1", "AP-1")],
+            [FakeVarBind("1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2.2", "AP-2")],
+            [FakeVarBind("1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2.3", "AP-3")],
+        ],
+        # End of MIB view ends the AP table walk
+        [[FakeVarBindTyped("1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2.4", "", class_name="EndOfMibView")]],
+    ]
+    bulk_calls = []
+
+    async def mock_bulk_cmd(*args, **kwargs):
+        idx = len(bulk_calls)
+        bulk_calls.append(args)
+        async def _inner():
+            return (None, None, None, bulk_rows[idx])
+        return _inner()
+
+    with patch("core.snmp_engine.getCmd", side_effect=mock_get_cmd):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            with patch("core.snmp_engine.nextCmd") as mock_next:
+                with patch("core.snmp_engine.bulkCmd", side_effect=mock_bulk_cmd):
+                    result = await fetch_snmp_data(
+                        device_ip="10.0.0.34", snmp_version="v2c",
+                        community="public", device_type="Access Point",
+                    )
+    assert result is not None
+    assert result["client_count"] == 2
+    assert result["ap_count"] == 3
+    assert len(bulk_calls) == 4
+    mock_next.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_wlc_cisco_batch_error_status_retries_oids_and_uses_ap_table_fallback():
+    from core.snmp_engine import fetch_snmp_data
+    sys_binds = _make_sys_varbinds(**{"1.3.6.1.2.1.1.1.0": "Cisco Controller"})
+    error_status = MagicMock()
+    error_status.prettyPrint.return_value = "noSuchName"
+    get_calls = []
+
+    async def mock_get_cmd(*args, **kwargs):
+        get_calls.append(args)
+        idx = len(get_calls)
+        async def _inner():
+            if idx == 1:
+                return (None, None, None, sys_binds)
+            if idx == 2:
+                return (None, error_status, 1, [])
+            # Per-OID retries in request order:
+            # 3 ifNumber, 4 serial, 5 model, 6 chassis name,
+            # 7 client count, 8 AP count, 9 9800 AP count
+            if idx == 3:
+                return (None, None, None, [FakeVarBind("1.3.6.1.2.1.2.1.0", "48")])
+            if idx == 4:
+                return (None, None, None, [FakeVarBind("1.3.6.1.2.1.47.1.1.1.1.11.1", "SN-OLD-4402")])
+            if idx == 7:
+                return (None, None, None, [FakeVarBind("1.3.6.1.4.1.9.9.618.1.8.12.0", "64")])
+            return (None, error_status, 1, [])
+        return _inner()
+
+    # bsnAPTable bsnAPOperationStatus rows: two associated + one disassociating,
+    # then the next column sentinel ends the walk.
+    bulk_rows = [
+        [
+            [FakeVarBind("1.3.6.1.4.1.14179.2.2.1.1.6.0.1.2.3.4", "1")],
+            [FakeVarBind("1.3.6.1.4.1.14179.2.2.1.1.6.0.2.3.4.5", "1")],
+            [FakeVarBind("1.3.6.1.4.1.14179.2.2.1.1.6.0.3.3.4.5", "2")],
+            [FakeVarBind("1.3.6.1.4.1.14179.2.2.1.1.7.0.1.2.3.4", "1")],
+        ],
+    ]
+    bulk_calls = []
+
+    async def mock_bulk_cmd(*args, **kwargs):
+        idx = len(bulk_calls)
+        bulk_calls.append(args)
+        async def _inner():
+            return (None, None, None, bulk_rows[idx])
+        return _inner()
+
+    with patch("core.snmp_engine.getCmd", side_effect=mock_get_cmd):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            with patch("core.snmp_engine.bulkCmd", side_effect=mock_bulk_cmd):
+                result = await fetch_snmp_data(
+                    device_ip="10.0.0.35", snmp_version="v2c",
+                    community="public", device_type="Wireless Controller (WLC)",
+                )
+    assert result is not None
+    assert len(get_calls) == 9  # sys + batch + 7 individual retries
+    assert len(bulk_calls) == 1
+    assert result["serial_number"] == "SN-OLD-4402"
+    assert result["client_count"] == 64
+    assert result["ap_count"] == 2
+    custom = json.loads(result["custom_data"])
+    assert custom["Interfaces"] == "48"
+
+
+def test_wlc_vendor_detection():
+    from core.snmp_engine import _detect_wlc_vendor
+    assert _detect_wlc_vendor("Cisco Controller") == "cisco"
+    assert _detect_wlc_vendor("Cisco IOS Software, C9800 Software") == "cisco"
+    assert _detect_wlc_vendor("ArubaOS (MODEL: 7210)") == "aruba"
+    assert _detect_wlc_vendor("Aruba Instant IAP-365") == "aruba"
+    assert _detect_wlc_vendor("Linux 5.10") is None
+    assert _detect_wlc_vendor(None, "My-Aruba-365") == "aruba"
+
+
 def test_snmp_oids_include_instances_and_correct_wlc_scalars():
     from core import snmp_engine as se
     assert se.SNMP_OID_SYSNAME.endswith(".0")
@@ -811,6 +1037,13 @@ def test_snmp_oids_include_instances_and_correct_wlc_scalars():
     assert se.SNMP_OID_WLC_AP_COUNT == "1.3.6.1.4.1.9.9.618.1.8.4.0"
     assert se.SNMP_OID_WLC_AP_COUNT_9800 == "1.3.6.1.4.1.9.9.513.1.3.35.0"
     assert se.SNMP_OID_WLC_PER_WLAN_CLIENTS == "1.3.6.1.4.1.14179.2.1.1.1.38"
+    assert se.SNMP_OID_WLC_CISCO_AP_STATUS == "1.3.6.1.4.1.14179.2.2.1.1.6"
+    assert se.SNMP_OID_WLC_AP_COUNT_ARUBA_WLAN == "1.3.6.1.4.1.14823.2.2.1.5.2.1.1.0"
+    assert se.SNMP_OID_WLC_CLIENT_COUNT_ARUBA_WLAN == "1.3.6.1.4.1.14823.2.2.1.5.2.1.2.0"
+    assert se.SNMP_OID_WLC_AP_COUNT_ARUBA_SWITCH == "1.3.6.1.4.1.14823.2.2.1.1.3.1.0"
+    assert se.SNMP_OID_WLC_CLIENT_COUNT_ARUBA_SWITCH == "1.3.6.1.4.1.14823.2.2.1.1.3.2.0"
+    assert se.SNMP_OID_WLC_ARUBA_IAP_AP_NAME == "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2"
+    assert se.SNMP_OID_WLC_ARUBA_IAP_CLIENT_NAME == "1.3.6.1.4.1.14823.2.3.3.1.2.4.1.5"
 
 
 @pytest.mark.asyncio

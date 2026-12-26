@@ -28,7 +28,7 @@ The page transitions dynamically using tab panes:
 - **Change Password Modal:** Current/new/confirm password fields with 12-char minimum validation.
 - **Add Device Modal:** Input fields for Name, IP, Type (30+ types in 6 categories: Core Network, Servers & Databases, Infrastructure & Storage, Endpoints & Peripherals, Security/IoT/Other), Check Interval, Site, Location, Rack, Vendor, Model, Remarks, and detailed SNMP version settings (v2c/v3 with community strings/auth protocols/encryption keys).
 - **Device Details Slide-out Offcanvas:** Triggered by clicking any device. It reveals:
-  - Device status badge (Online/Offline/Paused) and **Ping Stats** (24h/7d/30d averages for latency, packet loss, and availability %, fetched from `/api/devices/{id}/stats`).
+  - Device status badge (Online/Offline/Paused) and **Ping Stats** (24h/7d/30d averages for latency, packet loss, and availability %, fetched from `/api/devices/{id}/stats`). Ping Stats remain visible and readable in lock/read-only mode (including unauthenticated clients); the panel shows `--` for null values and `Err` when the request fails.
   - On-demand **SNMP Details** panel (shown when SNMP version is `v2c` or `v3`): displays the last fetched timestamp, a Refresh button (`POST /api/devices/{id}/snmp/refresh`), and an empty state until data is fetched. Only populated fields are shown: System Name, collapsible Description, Uptime, Serial Number, Model, Contact/Location (when present), device-type metrics (switch CPU/memory/temperature, UPS battery, printer toner/pages, server CPU/storage), and WLC Clients/Access Points only for wireless controller types. Values are unit-formatted and absent/irrelevant fields are hidden. Refresh is hidden in read-only mode; a failed refresh keeps the previous snapshot visible.
   - Device metadata: Site, Location, Rack, Vendor, Model, check interval, thresholds.
 
@@ -119,6 +119,7 @@ window.sse = null;                 // SSE manager instance
 - Handles conditional SNMP configurations: shows or hides SNMP community strings/v3 security variables depending on whether SNMP version `v2c` or `v3` is selected.
 - Renders the details Offcanvas panel, including the on-demand SNMP Details panel: Refresh fetches a fresh snapshot, updates `window.currentOpenDevice`, displays the last-fetched time, hides empty or irrelevant fields, and shows an empty state until SNMP data exists.
 - LAN discovery: fetches `/api/devices/subnets` for available subnets, then POSTs to `/api/devices/discover` to start a sweep. Results populate a table with checkboxes for bulk import.
+- Search comboboxes (Topology site, Devices, Alerts, Reports): opening a dropdown temporarily clears the displayed text to show the full option list without dispatching an `input` event, so active table/page filters are not reset. Dismissing the dropdown without choosing restores the previous display text; selecting an option or using the Clear Search button commits the change and cancels any pending restore. The Devices search box live-filters the paginated table (resetting to page 1); Alerts and Reports inputs are device selectors whose clearing resets the view to All Devices.
 
 #### 6. Topology Visualization
 - Uses **vis-network** library (loaded from CDN).

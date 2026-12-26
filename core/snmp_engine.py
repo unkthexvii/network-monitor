@@ -4,7 +4,7 @@ import logging
 import json
 import time
 from pysnmp.hlapi.asyncio import (
-    SnmpEngine, getCmd, nextCmd, CommunityData,
+    SnmpEngine, getCmd, nextCmd, bulkCmd, CommunityData,
     UdpTransportTarget, ContextData, ObjectType, ObjectIdentity,
     UsmUserData, usmHMACMD5AuthProtocol, usmDESPrivProtocol,
     usmHMACSHAAuthProtocol, usmAesCfb128Protocol
@@ -39,6 +39,16 @@ SNMP_OID_WLC_AP_COUNT = "1.3.6.1.4.1.9.9.618.1.8.4.0"
 SNMP_OID_WLC_AP_COUNT_9800 = "1.3.6.1.4.1.9.9.513.1.3.35.0"
 # Per-WLAN client count table column (walked and summed as fallback)
 SNMP_OID_WLC_PER_WLAN_CLIENTS = "1.3.6.1.4.1.14179.2.1.1.1.38"
+# AireOS AP table status column (walked and counted as old-AireOS AP fallback)
+SNMP_OID_WLC_CISCO_AP_STATUS = "1.3.6.1.4.1.14179.2.2.1.1.6"
+# ArubaOS controller scalars (WLSX-WLAN-MIB and WLSX-SWITCH-MIB)
+SNMP_OID_WLC_AP_COUNT_ARUBA_WLAN = "1.3.6.1.4.1.14823.2.2.1.5.2.1.1.0"
+SNMP_OID_WLC_CLIENT_COUNT_ARUBA_WLAN = "1.3.6.1.4.1.14823.2.2.1.5.2.1.2.0"
+SNMP_OID_WLC_AP_COUNT_ARUBA_SWITCH = "1.3.6.1.4.1.14823.2.2.1.1.3.1.0"
+SNMP_OID_WLC_CLIENT_COUNT_ARUBA_SWITCH = "1.3.6.1.4.1.14823.2.2.1.1.3.2.0"
+# Aruba Instant (IAP) table columns, walked and row-counted on the virtual controller
+SNMP_OID_WLC_ARUBA_IAP_AP_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2"
+SNMP_OID_WLC_ARUBA_IAP_CLIENT_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.4.1.5"
 SNMP_OID_UPS_BATTERY_STATUS = "1.3.6.1.2.1.33.1.2.1.0"
 SNMP_OID_UPS_BATTERY_CHARGE = "1.3.6.1.2.1.33.1.2.4.0"
 SNMP_OID_PRINTER_TONER = "1.3.6.1.2.1.43.11.1.1.9.1.1"
@@ -52,6 +62,8 @@ SNMP_OID_SERVER_STORAGE_ALLOC_UNIT = "1.3.6.1.2.1.25.2.3.1.4.1"
 SNMP_TIMEOUT = 2
 SNMP_RETRIES = 1
 SNMP_MAX_WLAN_ROWS = 512
+SNMP_MAX_WLC_TABLE_ROWS = 2048
+SNMP_WLC_BULK_REPETITIONS = 25
 _SNMP_EXCEPTION_CLASSES = ("NoSuchObject", "NoSuchInstance", "EndOfMibView")
 
 
@@ -223,6 +235,140 @@ async def _walk_wlc_client_count(engine, auth_data, device_ip):
     return total if found else None
 
 
+def _detect_wlc_vendor(sys_descr, sys_name=None):
+    """Infer WLC vendor family from sysDescr/sysName to limit extra OIDs."""
+    text = f"{sys_descr or ''} {sys_name or ''}".lower()
+    if "aruba" in text:
+        return "aruba"
+    if "cisco" in text or "airespace" in text or "aireos" in text:
+        return "cisco"
+    return None
+
+
+def _is_ap_associated_status(val_str) -> bool:
+    """True for bsnAPOperationStatus values meaning 'associated' (1)."""
+    text = str(val_str).strip().lower()
+    return text == "1" or text == "associated" or text.startswith("associated(")
+
+
+async def _walk_wlc_table_count(engine, auth_data, device_ip, column,
+                                match_value=None, max_rows=SNMP_MAX_WLC_TABLE_ROWS):
+    """Count table rows in a WLC column using GETBULK, stopping at column end.
+
+    Returns the row count (or matching-row count when match_value is given),
+    or None when the column produced no rows / could not be read.
+    """
+    prefix = column + "."
+    current_oid = column
+    current_tuple = _oid_tuple(column)
+    count = 0
+    rows_seen = 0
+    try:
+        target = UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES)
+        while rows_seen < max_rows:
+            _result = await bulkCmd(
+                engine,
+                auth_data,
+                target,
+                ContextData(),
+                0,
+                SNMP_WLC_BULK_REPETITIONS,
+                ObjectType(ObjectIdentity(current_oid)),
+                lookupMib=False,
+            )
+            errorIndication, errorStatus, _errorIndex, var_bind_table = await _result
+            if errorIndication or errorStatus or not var_bind_table:
+                break
+            done = False
+            for row in var_bind_table:
+                try:
+                    var_bind = row[0]
+                except (IndexError, TypeError):
+                    done = True
+                    break
+                oid = var_bind[0].prettyPrint()
+                val = var_bind[1]
+                if _is_snmp_exception(val):
+                    done = True
+                    break
+                oid_tuple = _oid_tuple(oid)
+                if (not oid.startswith(prefix) or oid_tuple is None
+                        or current_tuple is None or oid_tuple <= current_tuple):
+                    done = True
+                    break
+                rows_seen += 1
+                current_oid = oid
+                current_tuple = oid_tuple
+                if match_value is None or match_value(val.prettyPrint()):
+                    count += 1
+                if rows_seen >= max_rows:
+                    done = True
+                    break
+            if done:
+                break
+    except Exception as e:
+        logger.debug(f"SNMP WLC table walk failed for {device_ip} ({column}): {e}")
+        return None
+    return count if rows_seen > 0 else None
+
+
+async def _fetch_extra_varbinds(engine, auth_data, device_ip, oid_strings):
+    """Fetch extra OID values, tolerating partially unsupported batches.
+
+    Older agents (e.g. AireOS 7.0) may reject a multi-OID GET with errorStatus
+    when one OID is unknown. In that case retry each OID individually so the
+    supported metrics (and counts) are still returned.
+
+    Returns (var_binds, transport_failed). transport_failed is True only when
+    the batch got no SNMP response at all (timeout/errorIndication/exception).
+    """
+    target = UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES)
+    try:
+        _result = await getCmd(
+            engine,
+            auth_data,
+            target,
+            ContextData(),
+            *[ObjectType(ObjectIdentity(oid)) for oid in oid_strings],
+            lookupMib=False,
+        )
+        e_Ind, e_Stat, _e_Idx, e_Binds = await _result
+    except Exception as e:
+        logger.debug(f"SNMP extra GET failed for {device_ip}: {e}")
+        return [], True
+
+    if e_Ind:
+        logger.debug(f"SNMP extra GET error for {device_ip}: {e_Ind}")
+        return [], True
+    if not e_Stat:
+        return list(e_Binds or []), False
+
+    status_text = getattr(e_Stat, "prettyPrint", lambda: str(e_Stat))()
+    logger.debug(f"SNMP extra GET rejected for {device_ip} (status={status_text}); retrying OIDs individually")
+    binds = []
+    for oid in oid_strings:
+        try:
+            _one = await getCmd(
+                engine,
+                auth_data,
+                UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES),
+                ContextData(),
+                ObjectType(ObjectIdentity(oid)),
+                lookupMib=False,
+            )
+            i_ind, i_stat, _i_idx, i_binds = await _one
+        except Exception as e:
+            logger.debug(f"SNMP OID retry failed for {device_ip} {oid}: {e}")
+            continue
+        if i_ind or i_stat:
+            reason = i_ind or getattr(i_stat, "prettyPrint", lambda: i_stat)()
+            logger.debug(f"SNMP OID unsupported for {device_ip} {oid}: {reason}")
+            continue
+        for vb in (i_binds or []):
+            binds.append(vb)
+    return binds, False
+
+
 async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None, v3_auth=None, v3_priv=None, device_type=None, device_name=None, engine=None):
     """Fetch SNMP sysInfo and device-type telemetry on demand.
 
@@ -305,11 +451,12 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
                         result["sys_uptime"] = f"{int(d)}d {int(h):02d}:{int(m):02d}:{int(s):02d}"
 
             # ── Base OIDs for ALL SNMP devices ──
-            extra_oids = []
-            extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_IFNUMBER)))
-            extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_ENTPHYSICAL_SERIALNUM)))
-            extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_ENTPHYSICAL_MODELNAME)))
-            extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_ENTPHYSICAL_NAME)))
+            extra_oids = [
+                SNMP_OID_IFNUMBER,
+                SNMP_OID_ENTPHYSICAL_SERIALNUM,
+                SNMP_OID_ENTPHYSICAL_MODELNAME,
+                SNMP_OID_ENTPHYSICAL_NAME,
+            ]
 
             # ── Type-specific OIDs ──
             device_type_clean = (device_type or "").lower()
@@ -320,44 +467,70 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
             is_server = device_type_clean in ["server", "virtual machine", "hypervisor", "storage/nas", "database"]
 
             if is_switch:
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_CISCO_CPU_5MIN)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_CISCO_MEM_USED)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_CISCO_MEM_FREE)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_CISCO_TEMP)))
+                extra_oids.extend([
+                    SNMP_OID_CISCO_CPU_5MIN,
+                    SNMP_OID_CISCO_MEM_USED,
+                    SNMP_OID_CISCO_MEM_FREE,
+                    SNMP_OID_CISCO_TEMP,
+                ])
 
+            wlc_vendor = None
             if is_wlc:
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_CLIENT_COUNT)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_AP_COUNT)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_WLC_AP_COUNT_9800)))
+                wlc_vendor = _detect_wlc_vendor(result.get("sys_descr"), result.get("sys_name"))
+                if wlc_vendor in (None, "cisco"):
+                    extra_oids.extend([
+                        SNMP_OID_WLC_CLIENT_COUNT,
+                        SNMP_OID_WLC_AP_COUNT,
+                        SNMP_OID_WLC_AP_COUNT_9800,
+                    ])
+                if wlc_vendor in (None, "aruba"):
+                    extra_oids.extend([
+                        SNMP_OID_WLC_AP_COUNT_ARUBA_WLAN,
+                        SNMP_OID_WLC_CLIENT_COUNT_ARUBA_WLAN,
+                        SNMP_OID_WLC_AP_COUNT_ARUBA_SWITCH,
+                        SNMP_OID_WLC_CLIENT_COUNT_ARUBA_SWITCH,
+                    ])
 
             if is_ups:
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_UPS_BATTERY_STATUS)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_UPS_BATTERY_CHARGE)))
+                extra_oids.extend([
+                    SNMP_OID_UPS_BATTERY_STATUS,
+                    SNMP_OID_UPS_BATTERY_CHARGE,
+                ])
 
             if is_printer:
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_PRINTER_TONER)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_PRINTER_PAGES)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_PRINTER_NAME)))
+                extra_oids.extend([
+                    SNMP_OID_PRINTER_TONER,
+                    SNMP_OID_PRINTER_PAGES,
+                    SNMP_OID_PRINTER_NAME,
+                ])
 
             if is_server:
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_SERVER_CPU_LOAD)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_SERVER_STORAGE_TOTAL)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_SERVER_STORAGE_USED)))
-                extra_oids.append(ObjectType(ObjectIdentity(SNMP_OID_SERVER_STORAGE_ALLOC_UNIT)))
+                extra_oids.extend([
+                    SNMP_OID_SERVER_CPU_LOAD,
+                    SNMP_OID_SERVER_STORAGE_TOTAL,
+                    SNMP_OID_SERVER_STORAGE_USED,
+                    SNMP_OID_SERVER_STORAGE_ALLOC_UNIT,
+                ])
 
             extra_indication = None
             if extra_oids:
-                _res2 = await getCmd(
-                    engine,
-                    auth_data,
-                    UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES),
-                    ContextData(),
-                    *extra_oids,
-                    lookupMib=False,
+                e_Binds, transport_failed = await _fetch_extra_varbinds(
+                    engine, auth_data, device_ip, extra_oids,
                 )
-                e_Ind, e_Stat, e_Idx, e_Binds = await _res2
-                extra_indication = e_Ind
-                if not e_Ind and not e_Stat:
+                if transport_failed:
+                    extra_indication = "transport_error"
+                if e_Binds:
+                    wlc_ap_oids = {
+                        SNMP_OID_WLC_AP_COUNT,
+                        SNMP_OID_WLC_AP_COUNT_9800,
+                        SNMP_OID_WLC_AP_COUNT_ARUBA_WLAN,
+                        SNMP_OID_WLC_AP_COUNT_ARUBA_SWITCH,
+                    }
+                    wlc_client_oids = {
+                        SNMP_OID_WLC_CLIENT_COUNT,
+                        SNMP_OID_WLC_CLIENT_COUNT_ARUBA_WLAN,
+                        SNMP_OID_WLC_CLIENT_COUNT_ARUBA_SWITCH,
+                    }
                     custom_data = {}
                     storage_total_raw = None
                     storage_used_raw = None
@@ -380,13 +553,14 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
                         elif oid == SNMP_OID_ENTPHYSICAL_NAME:
                             custom_data['Chassis Name'] = val_str
                         # ── WLC scalars ──
-                        elif oid == SNMP_OID_WLC_CLIENT_COUNT:
-                            count = _safe_int(val_str)
-                            if count is not None:
-                                result['client_count'] = count
-                            else:
-                                logger.debug(f"SNMP parse client_count for {device_ip}: {val_str!r}")
-                        elif oid in (SNMP_OID_WLC_AP_COUNT, SNMP_OID_WLC_AP_COUNT_9800):
+                        elif oid in wlc_client_oids:
+                            if "client_count" not in result:
+                                count = _safe_int(val_str)
+                                if count is not None:
+                                    result['client_count'] = count
+                                else:
+                                    logger.debug(f"SNMP parse client_count for {device_ip}: {val_str!r} (oid {oid})")
+                        elif oid in wlc_ap_oids:
                             if "ap_count" not in result:
                                 count = _safe_int(val_str)
                                 if count is not None:
@@ -437,12 +611,34 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
                     if custom_data:
                         result['custom_data'] = json.dumps(custom_data)
 
-            # WLC fallback: sum per-WLAN clients when the scalar total is absent.
-            # Skip if the extra GET timed out entirely (device not responding).
-            if is_wlc and "client_count" not in result and not extra_indication:
-                walked_count = await _walk_wlc_client_count(engine, auth_data, device_ip)
-                if walked_count is not None:
-                    result['client_count'] = walked_count
+            # WLC fallbacks when scalar counts are absent.
+            # Skip if the extra GET got no SNMP response at all.
+            if is_wlc and not extra_indication:
+                if "client_count" not in result:
+                    if wlc_vendor in (None, "cisco"):
+                        walked_count = await _walk_wlc_client_count(engine, auth_data, device_ip)
+                        if walked_count is not None:
+                            result['client_count'] = walked_count
+                    if "client_count" not in result and wlc_vendor in (None, "aruba"):
+                        iap_clients = await _walk_wlc_table_count(
+                            engine, auth_data, device_ip, SNMP_OID_WLC_ARUBA_IAP_CLIENT_NAME,
+                        )
+                        if iap_clients is not None:
+                            result['client_count'] = iap_clients
+                if "ap_count" not in result:
+                    if wlc_vendor in (None, "cisco"):
+                        cisco_aps = await _walk_wlc_table_count(
+                            engine, auth_data, device_ip, SNMP_OID_WLC_CISCO_AP_STATUS,
+                            match_value=_is_ap_associated_status,
+                        )
+                        if cisco_aps is not None:
+                            result['ap_count'] = cisco_aps
+                    if "ap_count" not in result and wlc_vendor in (None, "aruba"):
+                        iap_aps = await _walk_wlc_table_count(
+                            engine, auth_data, device_ip, SNMP_OID_WLC_ARUBA_IAP_AP_NAME,
+                        )
+                        if iap_aps is not None:
+                            result['ap_count'] = iap_aps
 
             return result
     except Exception as e:

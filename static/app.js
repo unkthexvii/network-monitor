@@ -638,6 +638,7 @@
     function renderTopologyTabsList() {
         renderComboList('topologyTabsList', 'topologySiteSearchInput', window.topologyTabs, ['name'], null, (id, name) => {
             const input = document.getElementById('topologySiteSearchInput');
+            clearComboState(input);
             if (input) input.value = name;
             switchTopologyTab(id);
         });
@@ -1234,6 +1235,13 @@
     // =========================================================
     // Combo List Renderers
     // =========================================================
+    function clearComboState(input) {
+        if (!input) return;
+        clearTimeout(input._comboRestoreTimer);
+        delete input.dataset.comboBrowsing;
+        delete input.dataset.comboOldValue;
+    }
+
     function renderComboList(containerId, searchInputId, items, searchKeys, allLabel, onSelect) {
         const container = document.getElementById(containerId);
         const input = document.getElementById(searchInputId);
@@ -1519,12 +1527,29 @@
         lossEl.innerHTML = '<span class="spinner-border spinner-border-sm text-secondary"></span>';
         if (uptimeEl) uptimeEl.innerHTML = '<span class="spinner-border spinner-border-sm text-secondary"></span>';
 
-        fetch(`/api/devices/${deviceId}/stats?timeframe=${timeframe}`, {credentials: 'include'})
-            .then(r => r.json())
+        const finiteOrNull = (value) => {
+            if (value === null || value === undefined || value === '') return null;
+            const num = Number(value);
+            return Number.isFinite(num) ? num : null;
+        };
+
+        fetch(`/api/devices/${deviceId}/stats?timeframe=${encodeURIComponent(timeframe)}`, {credentials: 'include'})
+            .then(r => {
+                if (!r.ok) {
+                    return r.json().catch(() => null).then(body => {
+                        throw new Error((body && body.detail) || `HTTP ${r.status}`);
+                    });
+                }
+                return r.json();
+            })
             .then(stats => {
-                latencyEl.innerText = stats.latency_ms ? stats.latency_ms.toFixed(1) + 'ms' : '--';
-                lossEl.innerText = stats.packet_loss !== undefined ? (stats.packet_loss * 100).toFixed(0) + '%' : '--';
-                if (uptimeEl) uptimeEl.innerText = stats.uptime_percent !== undefined ? stats.uptime_percent.toFixed(1) + '%' : '--';
+                if (!stats || typeof stats !== 'object') throw new Error('Invalid stats response');
+                const latency = finiteOrNull(stats.latency_ms);
+                const loss = finiteOrNull(stats.packet_loss);
+                const uptime = finiteOrNull(stats.uptime_percent);
+                latencyEl.innerText = latency !== null ? latency.toFixed(1) + 'ms' : '--';
+                lossEl.innerText = loss !== null ? (loss * 100).toFixed(0) + '%' : '--';
+                if (uptimeEl) uptimeEl.innerText = uptime !== null ? uptime.toFixed(1) + '%' : '--';
             }).catch(() => {
                 latencyEl.innerText = 'Err';
                 lossEl.innerText = 'Err';
@@ -1750,7 +1775,9 @@
                     break;
                 case 'view-report':
                     window.currentReportDeviceFilterId = target.getAttribute('data-device-id');
-                    document.getElementById('reportDeviceSearchInput').value = target.getAttribute('data-device-name');
+                    const reportInput = document.getElementById('reportDeviceSearchInput');
+                    clearComboState(reportInput);
+                    if (reportInput) reportInput.value = target.getAttribute('data-device-name');
                     window.pageUpdaters.reports();
                     e.preventDefault();
                     break;
@@ -1771,6 +1798,52 @@
             }
         });
 
+        // Device combo boxes: shared by list rendering, selection and dropdown reset
+        const deviceComboConfigs = {
+            devicesPageSearchInput: {
+                listId: 'devicesPageComboList',
+                onSelect: (id, name) => {
+                    window.currentDeviceFilterId = id;
+                    const input = document.getElementById('devicesPageSearchInput');
+                    if (input) {
+                        input.value = id === 'all' ? '' : name;
+                        input.dataset.lastSearch = input.value;
+                    }
+                    window.paginationState.devices = 1;
+                    pageUpdaters.devices();
+                }
+            },
+            alertsPageSearchInput: {
+                listId: 'alertsPageComboList',
+                onSelect: (id, name) => {
+                    window.currentAlertDeviceFilterId = id;
+                    const input = document.getElementById('alertsPageSearchInput');
+                    if (input) input.value = id === 'all' ? '' : name;
+                    window.paginationState.alerts = 1;
+                    pageUpdaters.alerts();
+                }
+            },
+            reportDeviceSearchInput: {
+                listId: 'reportDeviceComboList',
+                onSelect: (id, name) => {
+                    window.currentReportDeviceFilterId = id;
+                    const input = document.getElementById('reportDeviceSearchInput');
+                    if (input) input.value = id === 'all' ? '' : name;
+                    pageUpdaters.reports();
+                }
+            }
+        };
+
+        function renderDeviceCombo(inputId) {
+            const cfg = deviceComboConfigs[inputId];
+            if (!cfg) return;
+            renderComboList(cfg.listId, inputId, window.allDevices, ['name', 'ip_address'], 'All Devices', (id, name) => {
+                const input = document.getElementById(inputId);
+                clearComboState(input);
+                cfg.onSelect(id, name);
+            });
+        }
+
         // Handle data-clear-search
         document.addEventListener('click', function(e) {
             const btn = e.target.closest('[data-clear-search]');
@@ -1778,6 +1851,7 @@
                 const inputId = btn.getAttribute('data-clear-search');
                 const input = document.getElementById(inputId);
                 if (input) {
+                    clearComboState(input);
                     input.value = '';
                     input.focus();
                     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1792,23 +1866,65 @@
             }
         });
 
-        // Combobox UX enhancements: Clear text on open, restore on close
+        // Combobox UX: show the full list while browsing and restore the previous
+        // display text only when the dropdown is dismissed without a selection or
+        // explicit clear. Never dispatch 'input' here: an empty value would reset
+        // the active page/table filter just by opening the search box.
         ['topologySiteSearchInput', 'devicesPageSearchInput', 'alertsPageSearchInput', 'reportDeviceSearchInput'].forEach(id => {
             const input = document.getElementById(id);
-            if (input) {
-                input.addEventListener('show.bs.dropdown', () => {
-                    input.dataset.oldValue = input.value;
-                    input.value = '';
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
-                });
-                input.addEventListener('hide.bs.dropdown', () => {
-                    setTimeout(() => {
-                        if (input.value === '') {
-                            input.value = input.dataset.oldValue || '';
-                        }
-                    }, 150);
-                });
-            }
+            if (!input) return;
+
+            input.addEventListener('show.bs.dropdown', () => {
+                clearTimeout(input._comboRestoreTimer);
+                if (input.dataset.comboBrowsing !== '1') {
+                    input.dataset.comboOldValue = input.value;
+                    input.dataset.comboBrowsing = '1';
+                }
+                input.dataset.comboOpen = '1';
+                input.value = '';
+                if (id === 'topologySiteSearchInput') {
+                    renderTopologyTabsList();
+                } else {
+                    renderDeviceCombo(id);
+                }
+            });
+
+            input.addEventListener('hide.bs.dropdown', () => {
+                delete input.dataset.comboOpen;
+                if (input.dataset.comboBrowsing !== '1') {
+                    delete input.dataset.comboOldValue;
+                    return;
+                }
+                // Defer so a dropdown-item click (selection) can commit first.
+                clearTimeout(input._comboRestoreTimer);
+                input._comboRestoreTimer = setTimeout(() => {
+                    if (input.dataset.comboBrowsing !== '1' || input.dataset.comboOpen === '1') return;
+                    input.value = input.dataset.comboOldValue || '';
+                    delete input.dataset.comboBrowsing;
+                    delete input.dataset.comboOldValue;
+                    if (id === 'topologySiteSearchInput') {
+                        renderTopologyTabsList();
+                    } else if (deviceComboConfigs[id]) {
+                        renderDeviceCombo(id);
+                    }
+                }, 150);
+            });
+
+            input.addEventListener('input', () => {
+                if (input.dataset.comboOpen !== '1') {
+                    clearComboState(input);
+                    return;
+                }
+                // Topology/device search box text is live search/filter text, so any
+                // typing is intentional. For alerts/reports the box is a device
+                // selector: non-empty typing only narrows options and may be cancelled
+                // on close, while emptying it is an explicit "all devices" reset.
+                const liveFilter = id === 'topologySiteSearchInput' || id === 'devicesPageSearchInput';
+                if (liveFilter || input.value === '') {
+                    delete input.dataset.comboBrowsing;
+                    delete input.dataset.comboOldValue;
+                }
+            });
         });
 
         // Device filters
@@ -1817,46 +1933,38 @@
         const subnetFilter = document.getElementById('devicesFilterSubnet');
         if (subnetFilter) subnetFilter.addEventListener('change', () => pageUpdaters.devices());
 
-        // Devices search combo
+        // Devices search combo: live table search + device picker
         const dSearch = document.getElementById('devicesPageSearchInput');
-        if (dSearch) dSearch.addEventListener('input', debounce(() => {
-            if (dSearch.value === '') {
-                window.currentDeviceFilterId = 'all';
+        if (dSearch) {
+            dSearch.dataset.lastSearch = dSearch.value;
+            dSearch.addEventListener('input', debounce(() => {
+                renderDeviceCombo('devicesPageSearchInput');
+                if (dSearch.dataset.lastSearch === dSearch.value) return;
+                dSearch.dataset.lastSearch = dSearch.value;
+                window.paginationState.devices = 1;
                 pageUpdaters.devices();
-            }
-            renderComboList('devicesPageComboList', 'devicesPageSearchInput', window.allDevices, ['name', 'ip_address'], 'All Devices', (id, name) => {
-                window.currentDeviceFilterId = id;
-                dSearch.value = id === 'all' ? '' : name;
-                pageUpdaters.devices();
-            });
-        }));
+            }));
+        }
 
-        // Alerts search combo
+        // Alerts search combo (device selector)
         const aSearch = document.getElementById('alertsPageSearchInput');
         if (aSearch) aSearch.addEventListener('input', debounce(() => {
-            if (aSearch.value === '') {
+            renderDeviceCombo('alertsPageSearchInput');
+            if (aSearch.value === '' && window.currentAlertDeviceFilterId !== 'all') {
                 window.currentAlertDeviceFilterId = 'all';
+                window.paginationState.alerts = 1;
                 pageUpdaters.alerts();
             }
-            renderComboList('alertsPageComboList', 'alertsPageSearchInput', window.allDevices, ['name', 'ip_address'], 'All Devices', (id, name) => {
-                window.currentAlertDeviceFilterId = id;
-                aSearch.value = id === 'all' ? '' : name;
-                pageUpdaters.alerts();
-            });
         }));
 
-        // Reports search combo
+        // Reports search combo (device selector)
         const rSearch = document.getElementById('reportDeviceSearchInput');
         if (rSearch) rSearch.addEventListener('input', debounce(() => {
-            if (rSearch.value === '') {
+            renderDeviceCombo('reportDeviceSearchInput');
+            if (rSearch.value === '' && window.currentReportDeviceFilterId && window.currentReportDeviceFilterId !== 'all') {
                 window.currentReportDeviceFilterId = 'all';
                 pageUpdaters.reports();
             }
-            renderComboList('reportDeviceComboList', 'reportDeviceSearchInput', window.allDevices, ['name', 'ip_address'], 'All Devices', (id, name) => {
-                window.currentReportDeviceFilterId = id;
-                rSearch.value = id === 'all' ? '' : name;
-                pageUpdaters.reports();
-            });
         }));
 
         // Alerts page filters
