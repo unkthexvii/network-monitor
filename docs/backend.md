@@ -131,7 +131,7 @@ FastAPI handles REST requests and streams Server-Sent Events.
 - **`alerts.py`**: Fetches paginated alert history with time/status/device filtering. Supports grouped-by-device or per-device views.
 - **`topology.py`**: CRUD for topology tabs, nodes (positioned devices), and links (connections between devices). Icon type mapping by device category.
 - **`reports.py`**: Generate and download performance PDF reports. UI data endpoint for report previews.
-- **`stream.py`**: SSE stream for real-time updates. Uses `dict[id, {queue, last_activity}]` for client tracking with queue `wait_for` timeout (120s heartbeat), stale client cleanup at 300s (5 min), and SSE-level keepalive pings every 30s.
+- **`stream.py`**: SSE stream for real-time updates. Uses `dict[id, {queue, last_activity, ip}]` for client tracking. Each generator waits up to 120s for queued events and emits a heartbeat on timeout, refreshing its own `last_activity` before stale cleanup so idle live clients stay registered; `_cleanup_stale_clients()` removes entries inactive beyond 300s (5 min). `sse-starlette` also sends keepalive pings every 30s. Limits: `MONITOR_SSE_MAX_TOTAL` (default 50) and `MONITOR_SSE_MAX_PER_IP` (default 10); excess connections receive a `connection_denied` event.
 
 ---
 

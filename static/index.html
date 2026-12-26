@@ -194,14 +194,11 @@
                         <div class="widget-card d-flex flex-column w-100">
                             <div class="card-header d-flex justify-content-between align-items-center">
                                 <div class="d-flex gap-3 text-secondary">
-                                    <div class="input-group input-group-sm dropdown" style="width: 250px;">
-                                        <input type="text" class="form-control bg-transparent text-white border-secondary shadow-none dropdown-toggle" id="devicesPageSearchInput" data-bs-toggle="dropdown" aria-expanded="false" placeholder="Search Devices" style="border-color: #333 !important;" autocomplete="off">
+                                    <div class="input-group input-group-sm" style="width: 250px;">
+                                        <input type="text" class="form-control bg-transparent text-white border-secondary shadow-none" id="devicesPageSearchInput" placeholder="Search Devices" style="border-color: #333 !important;" autocomplete="off">
                                         <button class="btn btn-outline-secondary" style="border-color: #333 !important; color: #888;" type="button" data-clear-search="devicesPageSearchInput" title="Clear Search">
                                             <i class="bi bi-x"></i>
                                         </button>
-                                        <div class="dropdown-menu dropdown-menu-dark shadow w-100 p-2" style="background-color: #1a1a1a; border-color: #333;">
-                                            <div id="devicesPageComboList" style="max-height: 200px; overflow-y: auto;"></div>
-                                        </div>
                                     </div>
                                     <select id="devicesFilterSubnet" class="form-select form-select-sm bg-transparent text-white shadow-none" style="width: 180px; border-color: #333 !important;">
                                         <option value="all" style="background: #1a1a1a; color: #fff;">All Subnets</option>
@@ -736,7 +733,7 @@
                 </div>
             </div>
 
-            <div class="mb-4">
+            <div class="mb-4 d-none" id="deviceConfigSection">
                 <h6 class="text-secondary mb-3" style="font-size: 0.8rem; letter-spacing: 1px;">CONFIGURATION</h6>
                 <form>
                     <div class="mb-3">
@@ -861,7 +858,7 @@
 
                   </form>
             </div>
-            <div class="mt-5 pt-3 border-top" style="border-color: #222 !important;">
+            <div class="mt-5 pt-3 border-top d-none" id="deviceConfigActions" style="border-color: #222 !important;">
                 <button type="button" id="btnSaveConfig" class="btn btn-primary w-100 mb-2 py-2" style="border-radius: 6px;">Save Configuration</button>
                 <div class="d-flex gap-2">
                     <button type="button" id="btnToggleMonitoring" class="btn btn-outline-warning w-100 py-2" style="border-radius: 6px;">Pause Monitoring</button>

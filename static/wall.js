@@ -289,6 +289,8 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById('railFeed').innerHTML = '<div class="placeholder small" style="margin: 40px;">No recent events</div>';
     });
 
+  var sseConnected = false;
+  var pollStartTimer = null;
   var initialSseConnect = true;
   var sse = window.createSSEManager({
     url: '/api/stream',
@@ -296,6 +298,8 @@ document.addEventListener("DOMContentLoaded", () => {
       status_change: function(data) { onStatusChange(data); }
     },
     onConnected: function() {
+      sseConnected = true;
+      if (pollStartTimer) { clearTimeout(pollStartTimer); pollStartTimer = null; }
       reconnectOverlay.classList.add('hidden');
       if (!initialSseConnect) {
         fetch('/api/devices', {credentials: 'include'})
@@ -312,6 +316,8 @@ document.addEventListener("DOMContentLoaded", () => {
       stopPolling();
     },
     onDenied: function(d) {
+      sseConnected = false;
+      startPolling();
       reconnectOverlay.innerHTML =
         '<div style="font-size:3rem">\u26a0\ufe0f</div>' +
         '<div>Too many tabs open</div>' +
@@ -319,6 +325,8 @@ document.addEventListener("DOMContentLoaded", () => {
       reconnectOverlay.classList.remove('hidden');
     },
     onError: function() {
+      sseConnected = false;
+      startPolling();
       reconnectOverlay.innerHTML =
         '<div class="spinner"></div>' +
         '<div>Connection lost</div>' +
@@ -365,8 +373,11 @@ document.addEventListener("DOMContentLoaded", () => {
     if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
   }
 
-  // Start polling as a fallback — give SSE 5 seconds to connect first
-  setTimeout(startPolling, 5000);
+  // Start polling as a fallback — only if SSE has not connected after 5 seconds
+  pollStartTimer = setTimeout(function() {
+    pollStartTimer = null;
+    if (!sseConnected) startPolling();
+  }, 5000);
 
   // Smooth auto-scrolling feature using requestAnimationFrame
   function autoScroll(el) {

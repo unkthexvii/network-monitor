@@ -181,6 +181,7 @@
         if (!persistent) setTimeout(function() { el.style.display = 'none'; }, 8000);
     }
 
+    var initialSseConnect = true;
     var sse = window.createSSEManager({
         url: '/api/stream',
         events: {
@@ -205,6 +206,12 @@
         onConnected: function() {
             var el = document.getElementById('sseBanner');
             if (el) el.style.display = 'none';
+            // After a reconnect, refetch the current page so events missed while
+            // disconnected do not leave the UI stale.
+            if (!initialSseConnect) {
+                triggerRefresh(false);
+            }
+            initialSseConnect = false;
         },
         onDenied: function(d) {
             showSseBanner('Too many tabs open (' + escapeHtml(d.current) + '/' + escapeHtml(d.limit) + '). Close other tabs and reload.', true);
@@ -427,6 +434,9 @@
         // --- Device detail offcanvas: buttons ---
         ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp'].forEach(id => hideEl(document.getElementById(id), isReadonly));
 
+        // --- Device detail offcanvas: hide configuration completely when locked ---
+        ['deviceConfigSection','deviceConfigActions'].forEach(id => hideEl(document.getElementById(id), isReadonly));
+
         // --- Device detail offcanvas: form fields ---
         document.querySelectorAll('#deviceDetailPanel form input, #deviceDetailPanel form select, #deviceDetailPanel form textarea')
             .forEach(f => { f.disabled = isReadonly; });
@@ -628,7 +638,7 @@
                 return;
             }
             window.allDevices = devices;
-            ['devicesPageSearchInput', 'alertsPageSearchInput', 'reportDeviceSearchInput'].forEach(id => {
+            ['alertsPageSearchInput', 'reportDeviceSearchInput'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.dispatchEvent(new Event('input'));
             });
@@ -953,8 +963,6 @@
     };
 
     // --- DEVICES ---
-    window.currentDeviceFilterId = 'all';
-
     pageUpdaters.devices = function() {
         const searchEl = document.getElementById('devicesPageSearchInput');
         const statusEl = document.getElementById('devicesFilterStatus');
@@ -1513,6 +1521,11 @@
         document.querySelectorAll('#deviceDetailPanel form input, #deviceDetailPanel form select, #deviceDetailPanel form textarea').forEach(f => {
             f.disabled = detailReadonly;
         });
+        // Hide the configuration form and lock-gated actions entirely when locked
+        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.classList.toggle('d-none', detailReadonly);
+        });
 
         new bootstrap.Offcanvas(document.getElementById('deviceDetailPanel')).show();
     };
@@ -1800,19 +1813,6 @@
 
         // Device combo boxes: shared by list rendering, selection and dropdown reset
         const deviceComboConfigs = {
-            devicesPageSearchInput: {
-                listId: 'devicesPageComboList',
-                onSelect: (id, name) => {
-                    window.currentDeviceFilterId = id;
-                    const input = document.getElementById('devicesPageSearchInput');
-                    if (input) {
-                        input.value = id === 'all' ? '' : name;
-                        input.dataset.lastSearch = input.value;
-                    }
-                    window.paginationState.devices = 1;
-                    pageUpdaters.devices();
-                }
-            },
             alertsPageSearchInput: {
                 listId: 'alertsPageComboList',
                 onSelect: (id, name) => {
@@ -1870,7 +1870,7 @@
         // display text only when the dropdown is dismissed without a selection or
         // explicit clear. Never dispatch 'input' here: an empty value would reset
         // the active page/table filter just by opening the search box.
-        ['topologySiteSearchInput', 'devicesPageSearchInput', 'alertsPageSearchInput', 'reportDeviceSearchInput'].forEach(id => {
+        ['topologySiteSearchInput', 'alertsPageSearchInput', 'reportDeviceSearchInput'].forEach(id => {
             const input = document.getElementById(id);
             if (!input) return;
 
@@ -1915,11 +1915,11 @@
                     clearComboState(input);
                     return;
                 }
-                // Topology/device search box text is live search/filter text, so any
-                // typing is intentional. For alerts/reports the box is a device
-                // selector: non-empty typing only narrows options and may be cancelled
-                // on close, while emptying it is an explicit "all devices" reset.
-                const liveFilter = id === 'topologySiteSearchInput' || id === 'devicesPageSearchInput';
+                // Topology search box text is live filter text, so any typing is
+                // intentional. For alerts/reports the box is a device selector:
+                // non-empty typing only narrows options and may be cancelled on
+                // close, while emptying it is an explicit "all devices" reset.
+                const liveFilter = id === 'topologySiteSearchInput';
                 if (liveFilter || input.value === '') {
                     delete input.dataset.comboBrowsing;
                     delete input.dataset.comboOldValue;
@@ -1933,12 +1933,11 @@
         const subnetFilter = document.getElementById('devicesFilterSubnet');
         if (subnetFilter) subnetFilter.addEventListener('change', () => pageUpdaters.devices());
 
-        // Devices search combo: live table search + device picker
+        // Devices search: plain live table filter (no dropdown list)
         const dSearch = document.getElementById('devicesPageSearchInput');
         if (dSearch) {
             dSearch.dataset.lastSearch = dSearch.value;
             dSearch.addEventListener('input', debounce(() => {
-                renderDeviceCombo('devicesPageSearchInput');
                 if (dSearch.dataset.lastSearch === dSearch.value) return;
                 dSearch.dataset.lastSearch = dSearch.value;
                 window.paginationState.devices = 1;

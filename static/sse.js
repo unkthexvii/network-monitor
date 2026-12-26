@@ -21,12 +21,14 @@ window.createSSEManager = function(opts) {
         if (denied) return;
         if (connecting) return; // Prevent concurrent connection attempts
         connecting = true;
+        if (timer) { clearTimeout(timer); timer = null; }
         if (source) { source.close(); source = null; }
         source = new EventSource(url);
 
         source.onopen = function() {
             attempts = 0;
             connecting = false;
+            if (timer) { clearTimeout(timer); timer = null; }
             onConnected();
         };
 
@@ -55,7 +57,7 @@ window.createSSEManager = function(opts) {
             if (timer) clearTimeout(timer);
             var delay = Math.min(baseDelay * Math.pow(1.5, attempts), 30000);
             attempts++;
-            timer = setTimeout(connect, delay);
+            timer = setTimeout(function() { timer = null; connect(); }, delay);
         };
     }
 

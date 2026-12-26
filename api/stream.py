@@ -17,6 +17,9 @@ _clients: dict[int, dict] = {}
 # How long without activity before a client is considered dead.
 _CLIENT_TIMEOUT_SECONDS = 300  # 5 minutes
 
+# How often an idle SSE generator wakes up to refresh activity and emit a heartbeat.
+_HEARTBEAT_INTERVAL_SECONDS = 120
+
 # Configurable limits — total global clients and per-IP.
 _MAX_TOTAL_CLIENTS = int(os.getenv("MONITOR_SSE_MAX_TOTAL", "50"))
 _MAX_PER_IP = int(os.getenv("MONITOR_SSE_MAX_PER_IP", "10"))
@@ -42,6 +45,37 @@ async def _cleanup_stale_clients():
         client = _clients.pop(cid, None)
         if client:
             logger.info(f"SSE stale client {cid} cleaned up (inactive > {_CLIENT_TIMEOUT_SECONDS}s)")
+
+
+def _touch_client(client_id: int) -> None:
+    """Refresh a live client's activity timestamp."""
+    info = _clients.get(client_id)
+    if info is not None:
+        info["last_activity"] = time.monotonic()
+
+
+async def _event_generator(client_id: int, q: asyncio.Queue):
+    """Yield queued SSE events and heartbeats for a connected client."""
+    try:
+        while True:
+            try:
+                message = await asyncio.wait_for(q.get(), timeout=_HEARTBEAT_INTERVAL_SECONDS)
+            except asyncio.TimeoutError:
+                # The connection is still alive even when no device event arrived.
+                # Refresh its activity BEFORE cleanup so idle clients are not
+                # unregistered (which would silently stop all future events).
+                _touch_client(client_id)
+                await _cleanup_stale_clients()
+                yield {"comment": "heartbeat"}
+                continue
+
+            _touch_client(client_id)
+            yield message
+    except (asyncio.CancelledError, GeneratorExit):
+        pass
+    finally:
+        _clients.pop(client_id, None)
+        logger.info(f"SSE client disconnected (total: {len(_clients)})")
 
 
 @router.get("/api/stream")
@@ -73,25 +107,4 @@ async def stream(request: Request):
     _clients[client_id] = {"queue": q, "last_activity": time.monotonic(), "ip": ip}
     logger.info(f"SSE client connected (total: {len(_clients)})")
 
-    async def event_generator():
-        try:
-            while True:
-                try:
-                    message = await asyncio.wait_for(q.get(), timeout=120)
-                    # Update activity timestamp on received messages
-                    if client_id in _clients:
-                        _clients[client_id]["last_activity"] = time.monotonic()
-                    yield message
-                except asyncio.TimeoutError:
-                    # No message for 120s — send heartbeat to probe connection
-                    # Clean up stale clients periodically
-                    await _cleanup_stale_clients()
-                    yield {"comment": "heartbeat"}
-                    continue
-        except (asyncio.CancelledError, GeneratorExit):
-            pass
-        finally:
-            _clients.pop(client_id, None)
-            logger.info(f"SSE client disconnected (total: {len(_clients)})")
-
-    return EventSourceResponse(event_generator(), ping=30)
+    return EventSourceResponse(_event_generator(client_id, q), ping=30)
