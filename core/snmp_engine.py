@@ -2,6 +2,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import json
+import re
 import time
 from pysnmp.hlapi.asyncio import (
     SnmpEngine, getCmd, nextCmd, bulkCmd, CommunityData,
@@ -49,6 +50,37 @@ SNMP_OID_WLC_CLIENT_COUNT_ARUBA_SWITCH = "1.3.6.1.4.1.14823.2.2.1.1.3.2.0"
 # Aruba Instant (IAP) table columns, walked and row-counted on the virtual controller
 SNMP_OID_WLC_ARUBA_IAP_AP_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2"
 SNMP_OID_WLC_ARUBA_IAP_CLIENT_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.4.1.5"
+# ── Per-AP tables (Import APs from WLC / on-demand AP client counts) ──
+# Cisco AireOS: AIRESPACE-WIRELESS-MIB bsnAPTable (entry 2.2.1.1, indexed by
+# bsnAPDot3MacAddress) and bsnAPIfLoadParametersTable (entry 2.2.1.13.1,
+# index MAC + slot). AP MACs are derived from the table row index.
+SNMP_OID_AIREOS_AP_NAME = "1.3.6.1.4.1.14179.2.2.1.1.3"
+SNMP_OID_AIREOS_AP_OPER_STATUS = SNMP_OID_WLC_CISCO_AP_STATUS  # ...2.2.1.1.6
+SNMP_OID_AIREOS_AP_MODEL = "1.3.6.1.4.1.14179.2.2.1.1.16"
+SNMP_OID_AIREOS_AP_SERIAL = "1.3.6.1.4.1.14179.2.2.1.1.17"
+SNMP_OID_AIREOS_AP_IP = "1.3.6.1.4.1.14179.2.2.1.1.19"
+SNMP_OID_AIREOS_AP_LOAD_CLIENTS = "1.3.6.1.4.1.14179.2.2.1.13.1.4"
+# Cisco Catalyst 9800 (IOS-XE): CISCO-LWAPP-AP-MIB cLApTable (entry 9.9.513.1.1.1.1)
+# and cLApExtTable (entry 9.9.513.1.1.10.1).
+SNMP_OID_IOSXE_AP_NAME = "1.3.6.1.4.1.9.9.513.1.1.1.1.5"
+SNMP_OID_IOSXE_AP_ACTIVE_CLIENTS = "1.3.6.1.4.1.9.9.513.1.1.1.1.72"
+SNMP_OID_IOSXE_AP_INET_TYPE = "1.3.6.1.4.1.9.9.513.1.1.10.1.3"
+SNMP_OID_IOSXE_AP_INET_ADDR = "1.3.6.1.4.1.9.9.513.1.1.10.1.4"
+# ArubaOS controller: WLSX-WLAN-MIB wlsxWlanAPTable (entry 5.2.1.4.1) and
+# wlsxWlanRadioTable (entry 5.2.1.5.1, index MAC + radio number).
+SNMP_OID_ARUBAOS_AP_IP = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.2"
+SNMP_OID_ARUBAOS_AP_NAME = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.3"
+SNMP_OID_ARUBAOS_AP_SERIAL = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.6"
+SNMP_OID_ARUBAOS_AP_MODEL_NAME = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.13"
+SNMP_OID_ARUBAOS_AP_STATUS = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.19"
+SNMP_OID_ARUBAOS_AP_RADIO_CLIENTS = "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.7"
+# Aruba Instant: AI-AP-MIB aiAccessPointTable (entry 2.3.3.1.2.1.1) and
+# aiRadioTable (entry 2.3.3.1.2.2.1, index MAC + radio index).
+SNMP_OID_ARUBA_IAP_AP_IP = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.3"
+SNMP_OID_ARUBA_IAP_AP_SERIAL = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.4"
+SNMP_OID_ARUBA_IAP_AP_MODEL_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.6"
+SNMP_OID_ARUBA_IAP_AP_STATUS = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.11"
+SNMP_OID_ARUBA_IAP_RADIO_CLIENTS = "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.21"
 SNMP_OID_UPS_BATTERY_STATUS = "1.3.6.1.2.1.33.1.2.1.0"
 SNMP_OID_UPS_BATTERY_CHARGE = "1.3.6.1.2.1.33.1.2.4.0"
 SNMP_OID_PRINTER_TONER = "1.3.6.1.2.1.43.11.1.1.9.1.1"
@@ -214,6 +246,182 @@ def _format_storage_value(raw_val, alloc_unit):
     return f"{count} allocation units"
 
 
+class WlcSnmpError(Exception):
+    """User-facing error raised when an on-demand WLC SNMP query fails."""
+
+
+def normalize_mac_address(value):
+    """Normalize a MAC address to uppercase colon form (AA:BB:CC:DD:EE:FF).
+
+    Accepts colon/dash/dot separated hex, bare 12-digit hex, and the dotted
+    decimal form used in SNMP table indexes. Returns None when invalid.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if "." in text:
+        parts = text.split(".")
+        if len(parts) == 6 and all(part.isdigit() for part in parts):
+            octets = [int(part) for part in parts]
+            if all(0 <= octet <= 255 for octet in octets):
+                return ":".join(f"{octet:02X}" for octet in octets)
+            return None
+    if not re.fullmatch(r"[0-9A-Fa-f:.\-]+", text):
+        return None
+    hex_digits = re.sub(r"[^0-9A-Fa-f]", "", text)
+    if len(hex_digits) != 12:
+        return None
+    return ":".join(hex_digits[i:i + 2].upper() for i in range(0, 12, 2))
+
+
+def _mac_from_suffix(suffix):
+    """Derive a normalized MAC from the leading 6 octets of an SNMP OID index."""
+    if not suffix or len(suffix) < 6:
+        return None
+    octets = suffix[:6]
+    if any(not (0 <= int(octet) <= 255) for octet in octets):
+        return None
+    return ":".join(f"{int(octet):02X}" for octet in octets)
+
+
+def _is_ipv4_text(text):
+    parts = text.split(".")
+    if len(parts) != 4:
+        return False
+    return all(part.isdigit() and 0 <= int(part) <= 255 for part in parts)
+
+
+def _snmp_ip_to_str(value):
+    """Format an SNMP IpAddress / InetAddress value as dotted-quad IPv4, or None.
+
+    _snmp_value_to_str() is unsuitable here: PySNMP IpAddress subclasses
+    OctetString, so decoding its raw 4 octets as text would produce garbage.
+    """
+    text = ""
+    try:
+        text = str(value.prettyPrint()).strip()
+    except Exception:
+        text = ""
+    if _is_ipv4_text(text):
+        return text
+    as_octets = getattr(value, "asOctets", None)
+    if callable(as_octets):
+        try:
+            raw = bytes(as_octets())
+        except Exception:
+            raw = None
+        if raw is not None and len(raw) == 4:
+            return ".".join(str(b) for b in raw)
+    return None
+
+
+def _clean_ap_ip(ip_address):
+    if not ip_address or ip_address == "0.0.0.0":
+        return None
+    return ip_address
+
+
+def _snmp_int_value(value):
+    if value is None:
+        return None
+    return _safe_int(_snmp_value_to_str(value))
+
+
+def _text_or_none(value):
+    if value is None:
+        return None
+    text = _snmp_value_to_str(value).strip()
+    return text or None
+
+
+def _rows_to_map(rows):
+    return {suffix: val for suffix, val in rows}
+
+
+def _sum_clients_by_mac(rows):
+    """Sum client-count rows into per-AP totals keyed by normalized MAC.
+
+    Works for per-radio tables (index MAC + radio, summed per AP) and for
+    single-row-per-AP columns. APs without any client row are absent so
+    callers can distinguish "unavailable" from a real zero.
+    """
+    totals = {}
+    for suffix, val in rows:
+        mac = _mac_from_suffix(suffix)
+        count = _snmp_int_value(val)
+        if not mac or count is None or count < 0:
+            continue
+        totals[mac] = totals.get(mac, 0) + count
+    return totals
+
+
+def _is_ap_up_status(val_str) -> bool:
+    """True for Aruba AP status values meaning up(1)."""
+    text = str(val_str).strip().lower()
+    return text == "1" or text == "up" or text.startswith("up(")
+
+
+def _make_ap_record(mac, name, ip_address, model, serial_number, client_count):
+    return {
+        "mac": mac,
+        "name": (name or mac).strip(),
+        "ip_address": _clean_ap_ip(ip_address),
+        "model": (model or "").strip() or None,
+        "serial_number": (serial_number or "").strip() or None,
+        "client_count": client_count,
+    }
+
+
+def _build_ap_records(primary_rows, ip_map, model_map, serial_map, clients_by_mac,
+                      status_map=None, status_check=None):
+    """Build AP dicts from walked table columns.
+
+    primary_rows enumerates the table via a readable column; its OID index
+    suffix is the AP MAC (SNMP index objects are often not-accessible).
+    """
+    aps = []
+    for suffix, raw_name in primary_rows:
+        mac = _mac_from_suffix(suffix)
+        if not mac:
+            continue
+        if status_map is not None and status_check is not None:
+            raw_status = status_map.get(suffix)
+            if raw_status is not None:
+                status_text = _snmp_value_to_str(raw_status).strip()
+                if status_text and not status_check(status_text):
+                    continue
+        raw_ip = ip_map.get(suffix) if ip_map else None
+        aps.append(_make_ap_record(
+            mac=mac,
+            name=_text_or_none(raw_name),
+            ip_address=_snmp_ip_to_str(raw_ip) if raw_ip is not None else None,
+            model=_text_or_none(model_map.get(suffix)) if model_map else None,
+            serial_number=_text_or_none(serial_map.get(suffix)) if serial_map else None,
+            client_count=clients_by_mac.get(mac),
+        ))
+    return aps
+
+
+def _build_snmp_auth_data(device_ip, snmp_version, community=None, v3_user=None, v3_auth=None, v3_priv=None):
+    """Build PySNMP auth data for v2c/v3, or None when credentials are incomplete."""
+    if snmp_version == "v2c" and community:
+        return CommunityData(community, mpModel=1)
+    if snmp_version == "v3" and v3_user:
+        auth_proto = usmHMACSHAAuthProtocol if v3_auth else None
+        priv_proto = usmAesCfb128Protocol if v3_priv else None
+        return UsmUserData(
+            userName=v3_user,
+            authKey=v3_auth if v3_auth else None,
+            privKey=v3_priv if v3_priv else None,
+            authProtocol=auth_proto,
+            privProtocol=priv_proto,
+        )
+    logger.warning(f"SNMP SKIP {device_ip}: snmp_version={snmp_version} community={'SET' if community else 'EMPTY'}")
+    return None
+
+
 async def _walk_wlc_client_count(engine, auth_data, device_ip):
     """Sum per-WLAN client counts by walking the table column via GETNEXT.
 
@@ -277,27 +485,41 @@ def _detect_wlc_vendor(sys_descr, sys_name=None):
     return None
 
 
+def _detect_wlc_platform(sys_descr, sys_name=None):
+    """Hint which per-AP SNMP table family a controller is likely to expose."""
+    text = f"{sys_descr or ''} {sys_name or ''}".lower()
+    if "aruba" in text:
+        if any(token in text for token in ("instant", "iap-", "iap ", "iap_")):
+            return "aruba_instant"
+        return "arubaos"
+    if any(token in text for token in ("aireos", "airespace", "cisco controller")):
+        return "aireos"
+    if any(token in text for token in ("ios xe", "ios-xe", "ios software", "c9800", "9800", "catalyst")):
+        return "iosxe"
+    return None
+
+
 def _is_ap_associated_status(val_str) -> bool:
     """True for bsnAPOperationStatus values meaning 'associated' (1)."""
     text = str(val_str).strip().lower()
     return text == "1" or text == "associated" or text.startswith("associated(")
 
 
-async def _walk_wlc_table_count(engine, auth_data, device_ip, column,
-                                match_value=None, max_rows=SNMP_MAX_WLC_TABLE_ROWS):
-    """Count table rows in a WLC column using GETBULK, stopping at column end.
+async def _walk_snmp_column(engine, auth_data, device_ip, column,
+                            max_rows=SNMP_MAX_WLC_TABLE_ROWS):
+    """Walk one SNMP table column via GETBULK.
 
-    Returns the row count (or matching-row count when match_value is given),
-    or None when the column produced no rows / could not be read.
+    Returns a list of (index_suffix_tuple, raw_value) pairs, where the index
+    suffix is the OID portion after the column OID. Stops when the walk leaves
+    the column, hits an SNMP exception/transport error, or reaches max_rows.
     """
     prefix = column + "."
     current_oid = column
     current_tuple = _oid_tuple(column)
-    count = 0
-    rows_seen = 0
+    rows = []
     try:
         target = UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES)
-        while rows_seen < max_rows:
+        while len(rows) < max_rows:
             _result = await bulkCmd(
                 engine,
                 auth_data,
@@ -323,25 +545,200 @@ async def _walk_wlc_table_count(engine, auth_data, device_ip, column,
                 if _is_snmp_exception(val):
                     done = True
                     break
-                oid_tuple = _oid_tuple(oid)
-                if (not oid.startswith(prefix) or oid_tuple is None
-                        or current_tuple is None or oid_tuple <= current_tuple):
+                if not oid.startswith(prefix):
                     done = True
                     break
-                rows_seen += 1
+                suffix_text = oid[len(prefix):]
+                try:
+                    suffix = tuple(int(part) for part in suffix_text.split("."))
+                except ValueError:
+                    done = True
+                    break
+                oid_tuple = _oid_tuple(oid)
+                if (not suffix or oid_tuple is None or current_tuple is None
+                        or oid_tuple <= current_tuple):
+                    done = True
+                    break
+                rows.append((suffix, val))
                 current_oid = oid
                 current_tuple = oid_tuple
-                if match_value is None or match_value(_snmp_value_to_str(val)):
-                    count += 1
-                if rows_seen >= max_rows:
+                if len(rows) >= max_rows:
                     done = True
                     break
             if done:
                 break
     except Exception as e:
-        logger.debug(f"SNMP WLC table walk failed for {device_ip} ({column}): {e}")
+        logger.debug(f"SNMP WLC column walk failed for {device_ip} ({column}): {e}")
+    return rows
+
+
+async def _walk_wlc_table_count(engine, auth_data, device_ip, column,
+                                match_value=None, max_rows=SNMP_MAX_WLC_TABLE_ROWS):
+    """Count table rows in a WLC column using GETBULK, stopping at column end.
+
+    Returns the row count (or matching-row count when match_value is given),
+    or None when the column produced no rows / could not be read.
+    """
+    rows = await _walk_snmp_column(engine, auth_data, device_ip, column, max_rows=max_rows)
+    if not rows:
         return None
-    return count if rows_seen > 0 else None
+    if match_value is None:
+        return len(rows)
+    return sum(1 for _suffix, val in rows if match_value(_snmp_value_to_str(val)))
+
+
+# ── Per-AP table readers (Import APs from WLC / on-demand AP client counts) ──
+# Each builder returns a list of AP dicts, or None when its primary table
+# column did not respond (so the next controller family can be tried).
+
+async def _fetch_wlc_aps_aireos(engine, auth_data, device_ip):
+    """Cisco AireOS: bsnAPTable + bsnAPIfLoadParametersTable."""
+    primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_NAME)
+    if not primary:
+        return None
+    ips = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_IP))
+    models = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_MODEL))
+    serials = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_SERIAL))
+    statuses = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_OPER_STATUS))
+    clients = _sum_clients_by_mac(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_LOAD_CLIENTS))
+    return _build_ap_records(primary, ips, models, serials, clients,
+                             status_map=statuses, status_check=_is_ap_associated_status)
+
+
+async def _fetch_wlc_aps_iosxe(engine, auth_data, device_ip):
+    """Cisco Catalyst 9800 (IOS-XE): cLApTable + cLApExtTable."""
+    primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_IOSXE_AP_NAME)
+    if not primary:
+        return None
+    raw_types = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_IOSXE_AP_INET_TYPE))
+    raw_addrs = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_IOSXE_AP_INET_ADDR))
+    clients = _sum_clients_by_mac(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_IOSXE_AP_ACTIVE_CLIENTS))
+    ip_map = {}
+    for suffix, raw_addr in raw_addrs.items():
+        raw_type = raw_types.get(suffix)
+        addr_type = _snmp_int_value(raw_type) if raw_type is not None else None
+        # INET-ADDRESS-MIB InetAddressType: ipv4(1), ipv6(2). Unknown types are
+        # still passed through; _snmp_ip_to_str rejects anything not 4 bytes.
+        if addr_type is None or addr_type == 1:
+            ip_map[suffix] = raw_addr
+    return _build_ap_records(primary, ip_map, None, None, clients)
+
+
+async def _fetch_wlc_aps_arubaos(engine, auth_data, device_ip):
+    """ArubaOS controller: wlsxWlanAPTable + wlsxWlanRadioTable."""
+    primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_NAME)
+    if not primary:
+        return None
+    ips = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_IP))
+    models = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_MODEL_NAME))
+    serials = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_SERIAL))
+    statuses = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_STATUS))
+    clients = _sum_clients_by_mac(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_RADIO_CLIENTS))
+    return _build_ap_records(primary, ips, models, serials, clients,
+                             status_map=statuses, status_check=_is_ap_up_status)
+
+
+async def _fetch_wlc_aps_aruba_instant(engine, auth_data, device_ip):
+    """Aruba Instant: aiAccessPointTable + aiRadioTable."""
+    primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_WLC_ARUBA_IAP_AP_NAME)
+    if not primary:
+        return None
+    ips = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_AP_IP))
+    models = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_AP_MODEL_NAME))
+    serials = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_AP_SERIAL))
+    statuses = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_AP_STATUS))
+    clients = _sum_clients_by_mac(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_RADIO_CLIENTS))
+    return _build_ap_records(primary, ips, models, serials, clients,
+                             status_map=statuses, status_check=_is_ap_up_status)
+
+
+async def fetch_wlc_access_points(device_ip, snmp_version, community=None, v3_user=None,
+                                  v3_auth=None, v3_priv=None, engine=None):
+    """Read associated APs (with per-AP client counts) from a wireless controller.
+
+    Tries the supported controller families in turn, hinting the likely one
+    from sysDescr/sysName. Returns a list of AP dicts (empty list is never
+    returned; an unreadable/unsupported controller raises WlcSnmpError).
+    """
+    auth_data = _build_snmp_auth_data(device_ip, snmp_version, community, v3_user, v3_auth, v3_priv)
+    if auth_data is None:
+        raise WlcSnmpError("SNMP is not enabled or credentials are incomplete")
+    if engine is None:
+        engine = await get_snmp_engine()
+
+    try:
+        _result = await getCmd(
+            engine,
+            auth_data,
+            UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES),
+            ContextData(),
+            ObjectType(ObjectIdentity(SNMP_OID_SYSDESCR)),
+            ObjectType(ObjectIdentity(SNMP_OID_SYSNAME)),
+            lookupMib=False,
+        )
+        errorIndication, errorStatus, _errorIndex, varBinds = await _result
+    except Exception as e:
+        logger.warning(f"WLC AP SNMP query exception for {device_ip}: {e}")
+        raise WlcSnmpError("WLC did not respond to SNMP — check IP, credentials and SNMP access")
+    if errorIndication:
+        logger.info(f"WLC AP SNMP query failed for {device_ip}: {errorIndication}")
+        raise WlcSnmpError("WLC did not respond to SNMP — check IP, credentials and SNMP access")
+    if errorStatus:
+        status_text = getattr(errorStatus, "prettyPrint", lambda: str(errorStatus))()
+        logger.info(f"WLC AP SNMP query rejected for {device_ip}: {status_text}")
+        raise WlcSnmpError(f"WLC rejected the SNMP request ({status_text}) — check credentials and SNMP access")
+
+    sys_descr = None
+    sys_name = None
+    for varBind in (varBinds or []):
+        oid = varBind[0].prettyPrint()
+        val = varBind[1]
+        if _is_snmp_exception(val):
+            continue
+        if oid == SNMP_OID_SYSDESCR:
+            sys_descr = _snmp_value_to_str(val)
+        elif oid == SNMP_OID_SYSNAME:
+            sys_name = _snmp_value_to_str(val)
+
+    platform = _detect_wlc_platform(sys_descr, sys_name)
+    builders = [
+        ("aireos", _fetch_wlc_aps_aireos),
+        ("iosxe", _fetch_wlc_aps_iosxe),
+        ("arubaos", _fetch_wlc_aps_arubaos),
+        ("aruba_instant", _fetch_wlc_aps_aruba_instant),
+    ]
+    if platform:
+        builders.sort(key=lambda item: 0 if item[0] == platform else 1)
+
+    for _name, builder in builders:
+        aps = await builder(engine, auth_data, device_ip)
+        if aps is not None:
+            return aps
+
+    raise WlcSnmpError(
+        "No supported WLC access-point table responded — check the controller vendor/firmware and SNMP view access"
+    )
+
+
+async def fetch_wlc_ap_client_count(device_ip, snmp_version, ap_mac, community=None,
+                                    v3_user=None, v3_auth=None, v3_priv=None, engine=None):
+    """Fetch one AP's wireless client count through its controller.
+
+    Returns the current client count (0 is a real value), or None when the
+    controller does not list the AP or exposes no client-count column.
+    Raises WlcSnmpError when the controller cannot be queried at all.
+    """
+    target_mac = normalize_mac_address(ap_mac)
+    if not target_mac:
+        return None
+    aps = await fetch_wlc_access_points(
+        device_ip, snmp_version, community=community,
+        v3_user=v3_user, v3_auth=v3_auth, v3_priv=v3_priv, engine=engine,
+    )
+    for ap in aps:
+        if ap.get("mac") == target_mac:
+            return ap.get("client_count")
+    return None
 
 
 async def _fetch_extra_varbinds(engine, auth_data, device_ip, oid_strings):
@@ -406,22 +803,8 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
 
     Returns a dict of parsed values, or None on failure/timeout.
     """
-    auth_data = None
-    if snmp_version == "v2c" and community:
-        auth_data = CommunityData(community, mpModel=1)
-    elif snmp_version == "v3" and v3_user:
-        auth_proto = usmHMACSHAAuthProtocol if v3_auth else None
-        priv_proto = usmAesCfb128Protocol if v3_priv else None
-
-        auth_data = UsmUserData(
-            userName=v3_user,
-            authKey=v3_auth if v3_auth else None,
-            privKey=v3_priv if v3_priv else None,
-            authProtocol=auth_proto,
-            privProtocol=priv_proto
-        )
-    else:
-        logger.warning(f"SNMP SKIP {device_ip}: snmp_version={snmp_version} community={'SET' if community else 'EMPTY'}")
+    auth_data = _build_snmp_auth_data(device_ip, snmp_version, community, v3_user, v3_auth, v3_priv)
+    if auth_data is None:
         return None
 
     try:

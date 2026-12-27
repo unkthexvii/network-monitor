@@ -40,6 +40,10 @@ class Device(Base):
     snmp_v3_auth = Column(String)
     snmp_v3_priv = Column(String)
 
+    # WLC AP linkage: set on access points imported from a wireless controller
+    wlc_device_id = Column(Integer, ForeignKey('devices.id', ondelete='SET NULL'), nullable=True)
+    ap_mac = Column(String)
+
     # Float type — SQLite uses dynamic typing so existing Integer values
     # in old databases are automatically readable as floats. No migration needed.
     latency_threshold_ms = Column(Float, default=200.0)
@@ -103,6 +107,7 @@ class DeviceStatus(Base):
     sys_descr = Column(String)
     sys_uptime = Column(String)
     client_count = Column(Integer)
+    client_count_updated_at = Column(DateTime)
     ap_count = Column(Integer)
     serial_number = Column(String)
     snmp_custom_data = Column(String) # JSON payload

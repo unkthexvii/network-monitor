@@ -19,6 +19,15 @@
             .replace(/'/g, '&#39;');
     }
 
+    // Extract a readable message from an API error body (string or validation detail).
+    function apiErrorDetail(body, fallback) {
+        if (body && typeof body.detail === 'string' && body.detail) return body.detail;
+        if (body && Array.isArray(body.detail) && body.detail.length) {
+            return body.detail.map(d => (d && d.msg) ? d.msg : String(d)).join('; ');
+        }
+        return fallback;
+    }
+
     window.toggleSnmpFields = function() {
         const v = document.getElementById('newDeviceSnmpVersion').value;
         document.getElementById('snmpV2Fields').style.display = (v === 'v2c') ? 'block' : 'none';
@@ -422,6 +431,7 @@
         toggleBulkDeleteBtn();
         hideEl(document.querySelector('button[data-bs-target="#addDeviceModal"]'), isReadonly);
         hideEl(document.querySelector('button[data-bs-target="#discoverLanModal"]'), isReadonly);
+        hideEl(document.querySelector('button[data-bs-target="#importWlcModal"]'), isReadonly);
         hideEl(Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Export CSV')), isReadonly);
 
         // --- Device list: row checkboxes and trash icons ---
@@ -432,7 +442,7 @@
             .forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: buttons ---
-        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp'].forEach(id => hideEl(document.getElementById(id), isReadonly));
+        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp','btnRefreshApClients'].forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: hide configuration completely when locked ---
         ['deviceConfigSection','deviceConfigActions'].forEach(id => hideEl(document.getElementById(id), isReadonly));
@@ -1504,6 +1514,41 @@
         }
     }
 
+    // Wireless client block for APs imported from a WLC. Shows the last stored
+    // snapshot only — never queries the controller when the panel opens.
+    function renderApClientsDetails(dev) {
+        const section = document.getElementById('apClientsSection');
+        if (!section) return;
+        const linked = !!(dev && dev.wlc_device_id && dev.ap_mac);
+        section.style.display = linked ? 'block' : 'none';
+        if (!linked) return;
+
+        const countEl = document.getElementById('detailApClientCount');
+        const updatedEl = document.getElementById('detailApClientsUpdated');
+        const infoEl = document.getElementById('detailApLinkInfo');
+        if (countEl) {
+            countEl.innerText = snmpHasValue(dev.client_count)
+                ? snmpFormatCount(dev.client_count)
+                : '\u2014';
+        }
+        if (updatedEl) {
+            if (snmpHasValue(dev.client_count_updated_at)) {
+                const dt = new Date(dev.client_count_updated_at);
+                updatedEl.innerText = isNaN(dt.getTime())
+                    ? 'Last fetched: not recorded'
+                    : 'Last fetched: ' + dt.toLocaleString();
+            } else {
+                updatedEl.innerText = 'Never fetched';
+            }
+        }
+        if (infoEl) {
+            const wlc = (window.allDevices || []).find(d => d.id === dev.wlc_device_id);
+            let info = 'AP MAC: <span style="font-family: monospace;">' + escapeHtml(dev.ap_mac) + '</span>';
+            if (wlc) info += '<br>WLC: ' + escapeHtml(wlc.name || wlc.ip_address);
+            infoEl.innerHTML = info;
+        }
+    }
+
     // =========================================================
     // Device Details Panel
     // =========================================================
@@ -1544,6 +1589,7 @@
         const editSnmpPriv = document.getElementById('editSnmpPriv'); if (editSnmpPriv) { editSnmpPriv.value = ''; editSnmpPriv.placeholder = 'Leave blank to keep current'; }
 
         renderSnmpDetails(dev);
+        renderApClientsDetails(dev);
 
         // Disable all input/select/textarea fields in detail panel when readonly
         const detailReadonly = window.isReadonly || !window.isAuthenticated;
@@ -1551,7 +1597,7 @@
             f.disabled = detailReadonly;
         });
         // Hide the configuration form and lock-gated actions entirely when locked
-        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp'].forEach(id => {
+        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp', 'btnRefreshApClients'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.classList.toggle('d-none', detailReadonly);
         });
@@ -1642,6 +1688,42 @@
                     showErrorToast((err && err.message) || 'SNMP refresh failed');
                     refreshBtn.innerHTML = defaultHtml;
                     refreshBtn.disabled = false;
+                });
+            return;
+        }
+
+        // On-demand wireless client count for an AP imported from a WLC
+        const apClientsBtn = e.target.closest ? e.target.closest('#btnRefreshApClients') : null;
+        if (apClientsBtn) {
+            const dev = window.currentOpenDevice;
+            if (!dev || apClientsBtn.disabled) return;
+            const defaultHtml = '<i class="bi bi-arrow-clockwise"></i> Refresh';
+            apClientsBtn.disabled = true;
+            apClientsBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" style="width: 0.75rem; height: 0.75rem;"></span>Fetching...';
+            authFetch(`/api/devices/${dev.id}/clients/refresh`, { method: 'POST' })
+                .then(r => r.json().catch(() => null).then(body => {
+                    if (!r.ok) throw new Error(apiErrorDetail(body, 'Client count refresh failed'));
+                    return body;
+                }))
+                .then(body => {
+                    const stillOpen = window.currentOpenDevice && window.currentOpenDevice.id === dev.id;
+                    if (body && body.device && stillOpen) {
+                        window.currentOpenDevice = Object.assign({}, window.currentOpenDevice, body.device);
+                        renderApClientsDetails(window.currentOpenDevice);
+                    }
+                    apClientsBtn.innerHTML = '<i class="bi bi-check2"></i> Updated';
+                    apClientsBtn.disabled = false;
+                    setTimeout(() => {
+                        if (!apClientsBtn.disabled && document.body.contains(apClientsBtn)) {
+                            apClientsBtn.innerHTML = defaultHtml;
+                        }
+                    }, 1500);
+                    triggerRefresh(false);
+                })
+                .catch(err => {
+                    showErrorToast((err && err.message) || 'Client count refresh failed');
+                    apClientsBtn.innerHTML = defaultHtml;
+                    apClientsBtn.disabled = false;
                 });
             return;
         }
@@ -1774,6 +1856,75 @@
             if (!blocked && checked.length > 0) { btn.classList.remove('d-none'); btn.classList.add('d-flex'); }
             else { btn.classList.add('d-none'); btn.classList.remove('d-flex'); }
         }
+    }
+
+    // =========================================================
+    // Import APs from WLC modal helpers
+    // =========================================================
+    let _wlcImportAps = [];
+    let _wlcImportPayload = null;
+    let _wlcImportBusy = false;
+    let _wlcImportFetchSeq = 0;
+
+    function syncWlcImportSnmpFields() {
+        const v = document.getElementById('wlcImportSnmpVersion').value;
+        const v2 = document.getElementById('wlcImportV2Fields');
+        const v3 = document.getElementById('wlcImportV3Fields');
+        if (v2) v2.classList.toggle('d-none', v !== 'v2c');
+        if (v3) v3.classList.toggle('d-none', v !== 'v3');
+    }
+
+    function updateWlcImportSelectionUI() {
+        const boxes = Array.from(document.querySelectorAll('.wlc-ap-checkbox:not(:disabled)'));
+        const selected = boxes.filter(cb => cb.checked).length;
+        const note = document.getElementById('wlcImportSelectionNote');
+        const btn = document.getElementById('btnWlcImportAps');
+        if (note) {
+            if (selected > 0) note.innerText = selected + ' access point(s) selected';
+            else if (boxes.length > 0) note.innerText = 'Select access points to import (' + boxes.length + ' available).';
+            else note.innerText = 'No new access points can be imported.';
+        }
+        if (btn) btn.disabled = _wlcImportBusy || selected === 0;
+    }
+
+    function renderWlcImportResults(wlcIp) {
+        const targetEl = document.getElementById('wlcImportTargetIp');
+        if (targetEl) targetEl.innerText = wlcIp;
+        const countEl = document.getElementById('wlcImportCount');
+        if (countEl) countEl.innerText = String(_wlcImportAps.length);
+        const list = document.getElementById('wlcImportApList');
+        if (list) {
+            if (!_wlcImportAps.length) {
+                list.innerHTML = '<tr><td colspan="6" class="text-center text-secondary py-4" style="border: none;">No associated access points were reported by this WLC.</td></tr>';
+            } else {
+                list.innerHTML = _wlcImportAps.map((ap, idx) => {
+                    const noIp = !ap.ip_address;
+                    const monitored = !!ap.already_monitored;
+                    const locked = noIp || monitored;
+                    let badge = '';
+                    if (monitored) {
+                        badge = ' <span class="badge bg-secondary bg-opacity-25 text-secondary border border-secondary" style="font-size: 0.65rem;">Monitored</span>';
+                    } else if (noIp) {
+                        badge = ' <span class="badge bg-warning bg-opacity-25 text-warning border border-warning" style="font-size: 0.65rem;">No IP</span>';
+                    }
+                    const clients = snmpHasValue(ap.client_count) ? snmpFormatCount(ap.client_count) : '\u2014';
+                    return `<tr>
+                        <td class="ps-3 border-secondary"><input class="form-check-input wlc-ap-checkbox bg-transparent border-secondary shadow-none" type="checkbox" data-idx="${idx}" ${locked ? 'disabled' : ''}></td>
+                        <td class="text-white border-secondary">${escapeHtml(ap.name || ap.mac || 'Unknown')}${badge}</td>
+                        <td class="text-secondary border-secondary" style="font-family: monospace;">${escapeHtml(ap.ip_address || '\u2014')}</td>
+                        <td class="text-secondary border-secondary" style="font-family: monospace; font-size: 0.78rem;">${escapeHtml(ap.mac || '\u2014')}</td>
+                        <td class="text-secondary border-secondary">${escapeHtml(ap.model || '\u2014')}</td>
+                        <td class="text-white border-secondary text-end pe-3">${escapeHtml(clients)}</td>
+                    </tr>`;
+                }).join('');
+            }
+        }
+        const selAll = document.getElementById('wlcImportSelectAll');
+        if (selAll) {
+            selAll.checked = false;
+            selAll.disabled = !_wlcImportAps.some(ap => ap.ip_address && !ap.already_monitored);
+        }
+        updateWlcImportSelectionUI();
     }
 
     // =========================================================
@@ -2222,6 +2373,170 @@
                 }).catch(e => {
                     showErrorToast(e.message);
                     if (importBtn) { importBtn.disabled = false; importBtn.innerHTML = 'Import Selected Devices'; }
+                });
+            });
+        }
+
+        // Import APs from WLC modal
+        const importWlcModal = document.getElementById('importWlcModal');
+        if (importWlcModal) {
+            const wlcErrorEl = document.getElementById('wlcImportError');
+            const showWlcError = (msg) => {
+                if (!wlcErrorEl) return;
+                wlcErrorEl.innerText = msg;
+                wlcErrorEl.classList.remove('d-none');
+            };
+            const clearWlcSecrets = () => {
+                ['wlcImportCommunity', 'wlcImportV3Auth', 'wlcImportV3Priv'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.value = '';
+                });
+            };
+
+            document.getElementById('wlcImportSnmpVersion').addEventListener('change', syncWlcImportSnmpFields);
+
+            importWlcModal.addEventListener('show.bs.modal', () => {
+                _wlcImportFetchSeq++;
+                _wlcImportAps = [];
+                _wlcImportPayload = null;
+                _wlcImportBusy = false;
+                ['wlcImportIp', 'wlcImportName', 'wlcImportCommunity', 'wlcImportV3User',
+                 'wlcImportV3Auth', 'wlcImportV3Priv', 'wlcImportSite', 'wlcImportLocation',
+                 'wlcImportRack'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.value = '';
+                });
+                document.getElementById('wlcImportSnmpVersion').value = 'v2c';
+                syncWlcImportSnmpFields();
+                if (wlcErrorEl) wlcErrorEl.classList.add('d-none');
+                document.getElementById('wlcImportStep1').classList.remove('d-none');
+                document.getElementById('wlcImportStep2').classList.add('d-none');
+                document.getElementById('wlcImportApList').innerHTML = '';
+                const fetchBtn = document.getElementById('btnWlcFetchAps');
+                if (fetchBtn) { fetchBtn.disabled = false; fetchBtn.innerHTML = 'Fetch Access Points'; }
+                const importBtn = document.getElementById('btnWlcImportAps');
+                if (importBtn) { importBtn.disabled = true; importBtn.innerHTML = 'Import Selected APs'; }
+                setTimeout(() => {
+                    const ipEl = document.getElementById('wlcImportIp');
+                    if (ipEl && importWlcModal.classList.contains('show')) ipEl.focus();
+                }, 300);
+            });
+
+            // Drop secrets from inputs and memory as soon as the modal closes.
+            importWlcModal.addEventListener('hide.bs.modal', () => {
+                _wlcImportFetchSeq++;
+                _wlcImportAps = [];
+                _wlcImportPayload = null;
+                _wlcImportBusy = false;
+                clearWlcSecrets();
+            });
+
+            document.getElementById('btnWlcFetchAps').addEventListener('click', () => {
+                const fetchBtn = document.getElementById('btnWlcFetchAps');
+                if (fetchBtn.disabled) return;
+                const version = document.getElementById('wlcImportSnmpVersion').value;
+                const payload = {
+                    wlc_ip: document.getElementById('wlcImportIp').value.trim(),
+                    snmp_version: version
+                };
+                if (version === 'v2c') {
+                    payload.snmp_community = document.getElementById('wlcImportCommunity').value;
+                } else {
+                    payload.snmp_v3_user = document.getElementById('wlcImportV3User').value.trim();
+                    payload.snmp_v3_auth = document.getElementById('wlcImportV3Auth').value;
+                    payload.snmp_v3_priv = document.getElementById('wlcImportV3Priv').value;
+                }
+                if (!payload.wlc_ip) { showWlcError('Please enter the WLC IP address.'); return; }
+                if (version === 'v2c' && !payload.snmp_community.trim()) { showWlcError('Please enter the SNMP community string.'); return; }
+                if (version === 'v3' && !payload.snmp_v3_user) { showWlcError('Please enter the SNMP v3 username.'); return; }
+                if (wlcErrorEl) wlcErrorEl.classList.add('d-none');
+                const seq = ++_wlcImportFetchSeq;
+                fetchBtn.disabled = true;
+                fetchBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Querying WLC...';
+                authFetch('/api/devices/wlc/aps', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                }).then(r => r.json().catch(() => null).then(body => {
+                    if (!r.ok) throw new Error(apiErrorDetail(body, 'Failed to fetch access points from the WLC'));
+                    return body;
+                })).then(body => {
+                    if (seq !== _wlcImportFetchSeq) return;
+                    _wlcImportAps = (body && body.aps) || [];
+                    _wlcImportPayload = payload;
+                    renderWlcImportResults(payload.wlc_ip);
+                    document.getElementById('wlcImportStep1').classList.add('d-none');
+                    document.getElementById('wlcImportStep2').classList.remove('d-none');
+                }).catch(e => {
+                    if (seq !== _wlcImportFetchSeq) return;
+                    showWlcError((e && e.message) || 'Failed to fetch access points from the WLC');
+                }).finally(() => {
+                    fetchBtn.disabled = false;
+                    fetchBtn.innerHTML = 'Fetch Access Points';
+                });
+            });
+
+            document.getElementById('btnWlcBackToForm').addEventListener('click', () => {
+                document.getElementById('wlcImportStep2').classList.add('d-none');
+                document.getElementById('wlcImportStep1').classList.remove('d-none');
+                if (wlcErrorEl) wlcErrorEl.classList.add('d-none');
+            });
+
+            document.getElementById('wlcImportApList').addEventListener('change', (e) => {
+                if (e.target && e.target.classList.contains('wlc-ap-checkbox')) updateWlcImportSelectionUI();
+            });
+
+            document.getElementById('wlcImportSelectAll').addEventListener('change', (e) => {
+                document.querySelectorAll('.wlc-ap-checkbox:not(:disabled)').forEach(cb => {
+                    cb.checked = e.target.checked;
+                });
+                updateWlcImportSelectionUI();
+            });
+
+            document.getElementById('btnWlcImportAps').addEventListener('click', () => {
+                const importBtn = document.getElementById('btnWlcImportAps');
+                if (_wlcImportBusy || !_wlcImportPayload) return;
+                const selected = [];
+                document.querySelectorAll('.wlc-ap-checkbox:checked').forEach(cb => {
+                    const ap = _wlcImportAps[Number(cb.getAttribute('data-idx'))];
+                    if (ap && ap.ip_address && !ap.already_monitored) selected.push(ap);
+                });
+                if (!selected.length) { showErrorToast('Select at least one access point to import'); return; }
+
+                const payload = Object.assign({}, _wlcImportPayload, {
+                    wlc_name: document.getElementById('wlcImportName').value.trim() || null,
+                    site: document.getElementById('wlcImportSite').value.trim() || null,
+                    location: document.getElementById('wlcImportLocation').value.trim() || null,
+                    rack: document.getElementById('wlcImportRack').value.trim() || null,
+                    aps: selected.map(ap => ({
+                        mac: ap.mac,
+                        name: ap.name || null,
+                        ip_address: ap.ip_address,
+                        model: ap.model || null,
+                        serial_number: ap.serial_number || null,
+                        client_count: (ap.client_count === null || ap.client_count === undefined) ? null : ap.client_count
+                    }))
+                });
+                _wlcImportBusy = true;
+                importBtn.disabled = true;
+                importBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Importing...';
+                authFetch('/api/devices/wlc/import', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                }).then(r => r.json().catch(() => null).then(body => {
+                    if (!r.ok) throw new Error(apiErrorDetail(body, 'Failed to import access points'));
+                    return body;
+                })).then(() => {
+                    _wlcImportBusy = false;
+                    const modal = bootstrap.Modal.getInstance(importWlcModal);
+                    if (modal) modal.hide();
+                    triggerRefresh(false);
+                }).catch(e => {
+                    _wlcImportBusy = false;
+                    importBtn.innerHTML = 'Import Selected APs';
+                    updateWlcImportSelectionUI();
+                    showErrorToast((e && e.message) || 'Failed to import access points');
                 });
             });
         }

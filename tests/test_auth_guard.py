@@ -149,6 +149,40 @@ async def test_snmp_refresh_post_allowed_when_authenticated_and_unlocked():
     main.session_store.revoke(token)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/devices/wlc/aps",
+        "/api/devices/wlc/import",
+        "/api/devices/9/clients/refresh",
+    ],
+)
+async def test_wlc_endpoints_blocked_in_readonly_and_require_auth_when_unlocked(path):
+    called = []
+    token = main.session_store.create()
+    try:
+        request = _make_request("POST", path, headers={"Authorization": f"Bearer {token}"})
+        with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=True)):
+            response = await main.auth_guard(request, _call_next_ok(called))
+        assert response.status_code == 403
+        assert called == []
+
+        request = _make_request("POST", path)
+        with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=False)):
+            response = await main.auth_guard(request, _call_next_ok(called))
+        assert response.status_code == 401
+        assert called == []
+
+        request = _make_request("POST", path, headers={"Authorization": f"Bearer {token}"})
+        with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=False)):
+            response = await main.auth_guard(request, _call_next_ok(called))
+        assert response == "ok"
+        assert called == ["POST"]
+    finally:
+        main.session_store.revoke(token)
+
+
 def test_public_get_path_helper():
     assert main._is_public_get_path("/api/devices/1/stats") is True
     assert main._is_public_get_path("/api/devices/123456/stats") is True

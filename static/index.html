@@ -176,12 +176,15 @@
                                 <i class="bi bi-trash"></i> Delete Selected
                             </button>
                         </div>
-                        <div class="d-flex gap-2 order-1 order-lg-2 justify-content-start justify-content-lg-end">
+                        <div class="d-flex flex-wrap gap-2 order-1 order-lg-2 justify-content-start justify-content-lg-end">
                             <button class="btn btn-outline-info d-flex align-items-center gap-2 text-nowrap" style="border-radius: 50px; border-color: #333; color: white;" data-action="export-csv">
                                 <i class="bi bi-filetype-csv"></i> Export CSV
                             </button>
                             <button class="btn btn-outline-secondary d-flex align-items-center gap-2 text-nowrap" style="border-radius: 50px; border-color: #333; color: white;" data-bs-toggle="modal" data-bs-target="#discoverLanModal">
                                 <i class="bi bi-search"></i> Discover LAN
+                            </button>
+                            <button class="btn btn-outline-secondary d-flex align-items-center gap-2 text-nowrap" style="border-radius: 50px; border-color: #333; color: white;" data-bs-toggle="modal" data-bs-target="#importWlcModal">
+                                <i class="bi bi-router"></i> Import APs from WLC
                             </button>
                             <button class="btn btn-primary d-flex align-items-center gap-2 text-nowrap" style="border-radius: 50px;" data-bs-toggle="modal" data-bs-target="#addDeviceModal">
                                 <i class="bi bi-plus-lg"></i> Add Device
@@ -684,6 +687,104 @@
         </div>
     </div>
 
+    <!-- ===== Import APs from WLC Modal ===== -->
+    <div class="modal fade" id="importWlcModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
+            <div class="modal-content" style="background-color: var(--bg-card); border: 1px solid #1f1f1f; border-radius: 12px;">
+                <div class="modal-header border-bottom" style="border-color: #222 !important;">
+                    <h5 class="modal-title text-white fw-bold"><i class="bi bi-router me-2 text-primary"></i>Import APs from WLC</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body p-4" style="min-height: 250px;">
+                    <div id="wlcImportStep1">
+                        <p class="text-secondary mb-3" style="font-size: 0.85rem;">Enter the wireless controller's SNMP details to list its associated access points. Imported APs are monitored by ping, and their wireless client counts can be fetched on demand from the controller.</p>
+                        <div class="row g-3 mb-3">
+                            <div class="col-12 col-md-6">
+                                <label class="form-label text-secondary small mb-1">WLC IP Address</label>
+                                <input type="text" class="form-control bg-transparent text-white shadow-none" id="wlcImportIp" placeholder="e.g. 192.168.1.10" autocomplete="off" style="border-color: #333 !important;">
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label class="form-label text-secondary small mb-1">WLC Name (optional)</label>
+                                <input type="text" class="form-control bg-transparent text-white shadow-none" id="wlcImportName" placeholder="e.g. HQ-WLC" autocomplete="off" style="border-color: #333 !important;">
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label class="form-label text-secondary small mb-1">SNMP Version</label>
+                                <select class="form-select bg-transparent text-white shadow-none" id="wlcImportSnmpVersion" style="border-color: #333 !important;">
+                                    <option value="v2c" style="background: #1a1a1a;">v2c</option>
+                                    <option value="v3" style="background: #1a1a1a;">v3</option>
+                                </select>
+                            </div>
+                            <div class="col-12 col-md-6" id="wlcImportV2Fields">
+                                <label class="form-label text-secondary small mb-1">Community String</label>
+                                <input type="password" class="form-control bg-transparent text-white shadow-none" id="wlcImportCommunity" placeholder="public" autocomplete="off" style="border-color: #333 !important;">
+                            </div>
+                            <div class="col-12 d-none" id="wlcImportV3Fields">
+                                <div class="row g-3">
+                                    <div class="col-12 col-md-4">
+                                        <label class="form-label text-secondary small mb-1">Username</label>
+                                        <input type="text" class="form-control bg-transparent text-white shadow-none" id="wlcImportV3User" autocomplete="off" style="border-color: #333 !important;">
+                                    </div>
+                                    <div class="col-12 col-md-4">
+                                        <label class="form-label text-secondary small mb-1">Auth Password</label>
+                                        <input type="password" class="form-control bg-transparent text-white shadow-none" id="wlcImportV3Auth" autocomplete="off" style="border-color: #333 !important;">
+                                    </div>
+                                    <div class="col-12 col-md-4">
+                                        <label class="form-label text-secondary small mb-1">Priv Password</label>
+                                        <input type="password" class="form-control bg-transparent text-white shadow-none" id="wlcImportV3Priv" autocomplete="off" style="border-color: #333 !important;">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="wlcImportError" class="text-danger small d-none mb-3"></div>
+                        <button class="btn btn-primary w-100 py-2 fw-bold" id="btnWlcFetchAps" style="border-radius: 8px;">Fetch Access Points</button>
+                    </div>
+                    <div id="wlcImportStep2" class="d-none">
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <h6 class="text-white mb-0" style="font-size: 0.9rem;">Access Points on <span id="wlcImportTargetIp" style="font-family: monospace;"></span> (<span id="wlcImportCount">0</span>)</h6>
+                            <button type="button" class="btn btn-outline-secondary btn-sm py-1 px-2" id="btnWlcBackToForm" style="font-size: 0.72rem;"><i class="bi bi-arrow-left"></i> Change WLC</button>
+                        </div>
+                        <div class="row g-2 mb-3">
+                            <div class="col-12 col-md-4">
+                                <label class="form-label text-secondary mb-1" style="font-size: 0.78rem;">Site (optional)</label>
+                                <input type="text" class="form-control form-control-sm bg-transparent text-white shadow-none" id="wlcImportSite" placeholder="e.g. HQ" autocomplete="off" style="border-color: #333 !important;">
+                            </div>
+                            <div class="col-12 col-md-4">
+                                <label class="form-label text-secondary mb-1" style="font-size: 0.78rem;">Location (optional)</label>
+                                <input type="text" class="form-control form-control-sm bg-transparent text-white shadow-none" id="wlcImportLocation" placeholder="e.g. Floor 3" autocomplete="off" style="border-color: #333 !important;">
+                            </div>
+                            <div class="col-12 col-md-4">
+                                <label class="form-label text-secondary mb-1" style="font-size: 0.78rem;">Rack (optional)</label>
+                                <input type="text" class="form-control form-control-sm bg-transparent text-white shadow-none" id="wlcImportRack" placeholder="e.g. A2" autocomplete="off" style="border-color: #333 !important;">
+                            </div>
+                        </div>
+                        <div class="table-responsive" style="max-height: 300px; overflow-y: auto; border: 1px solid #1f1f1f; border-radius: 8px;">
+                            <table class="table table-dark table-hover table-sm align-middle mb-0 w-100" style="--bs-table-bg: transparent;">
+                                <thead style="position: sticky; top: 0; background-color: var(--bg-card); z-index: 1;">
+                                    <tr>
+                                        <th class="ps-3" style="width: 40px;"><input class="form-check-input bg-transparent border-secondary shadow-none" type="checkbox" id="wlcImportSelectAll"></th>
+                                        <th class="text-secondary" style="font-weight: 500; font-size: 0.8rem;">Name</th>
+                                        <th class="text-secondary" style="font-weight: 500; font-size: 0.8rem;">IP Address</th>
+                                        <th class="text-secondary" style="font-weight: 500; font-size: 0.8rem;">MAC</th>
+                                        <th class="text-secondary" style="font-weight: 500; font-size: 0.8rem;">Model</th>
+                                        <th class="text-secondary text-end pe-3" style="font-weight: 500; font-size: 0.8rem;">Clients</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="wlcImportApList"></tbody>
+                            </table>
+                        </div>
+                        <div class="mt-4 d-flex justify-content-between align-items-center gap-2">
+                            <span class="text-secondary" id="wlcImportSelectionNote" style="font-size: 0.75rem;">Select access points to import.</span>
+                            <div class="d-flex gap-2">
+                                <button class="btn btn-outline-secondary text-nowrap" data-bs-dismiss="modal">Cancel</button>
+                                <button class="btn btn-primary text-nowrap" id="btnWlcImportAps" disabled>Import Selected APs</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- ===== Device Detail Offcanvas ===== -->
     <div class="offcanvas offcanvas-end text-bg-dark" tabindex="-1" id="deviceDetailPanel" style="width: 450px; border-left: 1px solid #1f1f1f; background-color: var(--bg-card) !important;">
         <div class="offcanvas-header border-bottom" style="border-color: #222 !important; padding: 20px 24px;">
@@ -730,6 +831,25 @@
                 <div class="bg-black p-3 rounded border" style="border-color: #222 !important;">
                     <div class="text-secondary fst-italic" id="snmpEmptyState" style="font-size: 0.8rem;">No SNMP data fetched yet. Click Refresh to query the device.</div>
                     <div id="snmpDataContent" style="display: none;"></div>
+                </div>
+            </div>
+
+            <div class="mb-4" id="apClientsSection" style="display: none;">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="text-secondary mb-0" style="font-size: 0.8rem; letter-spacing: 1px;">WIRELESS CLIENTS</h6>
+                    <button type="button" id="btnRefreshApClients" class="btn btn-outline-secondary btn-sm py-1 px-2" style="font-size: 0.72rem;" title="Fetch the current client count from the linked WLC">
+                        <i class="bi bi-arrow-clockwise"></i> Refresh
+                    </button>
+                </div>
+                <div class="text-secondary mb-2" id="detailApClientsUpdated" style="font-size: 0.7rem;"></div>
+                <div class="bg-black p-3 rounded border" style="border-color: #222 !important;">
+                    <div class="d-flex justify-content-between align-items-end gap-3">
+                        <div>
+                            <div class="text-secondary mb-1" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">Connected Clients</div>
+                            <div class="fw-bold fs-5 text-white" id="detailApClientCount">&mdash;</div>
+                        </div>
+                        <div class="text-end text-secondary" id="detailApLinkInfo" style="font-size: 0.72rem; line-height: 1.5;"></div>
+                    </div>
                 </div>
             </div>
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional
 import asyncio
 import logging
@@ -64,6 +64,9 @@ def _device_to_dict(device: Device, status_rec: Optional[DeviceStatus]) -> dict:
         "serial_number": status_rec.serial_number if status_rec else None,
         "snmp_custom_data": _safe_json_loads(status_rec.snmp_custom_data) if status_rec else None,
         "snmp_updated_at": status_rec.snmp_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.snmp_updated_at else None,
+        "wlc_device_id": device.wlc_device_id,
+        "ap_mac": device.ap_mac,
+        "client_count_updated_at": status_rec.client_count_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.client_count_updated_at else None,
         "status": status_rec.status if status_rec else "UNKNOWN",
         "latency_ms": status_rec.latency_ms if status_rec else 0,
         "packet_loss": status_rec.packet_loss if status_rec else 0,
@@ -525,6 +528,300 @@ async def refresh_device_snmp(device_id: int, session: AsyncSession = Depends(ge
 
     return {
         "message": "SNMP snapshot updated",
+        "elapsed_s": elapsed,
+        "device": _device_to_dict(device, status),
+    }
+
+
+# ── Import APs from WLC / on-demand AP client counts ──
+WLC_DEVICE_TYPE = "Wireless Controller (WLC)"
+AP_DEVICE_TYPE = "Access Point"
+MAX_WLC_AP_IMPORT = 500
+
+
+class WlcSnmpRequest(BaseModel):
+    wlc_ip: str
+    snmp_version: str = "v2c"
+    snmp_community: Optional[str] = None
+    snmp_v3_user: Optional[str] = None
+    snmp_v3_auth: Optional[str] = None
+    snmp_v3_priv: Optional[str] = None
+
+    @field_validator("wlc_ip")
+    @classmethod
+    def validate_ip(cls, v: str) -> str:
+        try:
+            ipaddress.ip_address(v)
+        except ValueError:
+            raise ValueError(f"Invalid IP address: {v}")
+        return v
+
+    @field_validator("snmp_version")
+    @classmethod
+    def validate_snmp_version(cls, v: str) -> str:
+        if v not in ("v2c", "v3"):
+            raise ValueError("snmp_version must be v2c or v3")
+        return v
+
+
+class WlcApPreviewRequest(WlcSnmpRequest):
+    pass
+
+
+class WlcApImportItem(BaseModel):
+    mac: str = Field(max_length=64)
+    name: Optional[str] = Field(default=None, max_length=255)
+    ip_address: str = Field(max_length=64)
+    model: Optional[str] = Field(default=None, max_length=128)
+    serial_number: Optional[str] = Field(default=None, max_length=128)
+    client_count: Optional[int] = Field(default=None, ge=0, le=1000000)
+
+    @field_validator("ip_address")
+    @classmethod
+    def validate_ip(cls, v: str) -> str:
+        try:
+            ipaddress.ip_address(v)
+        except ValueError:
+            raise ValueError(f"Invalid IP address: {v}")
+        return v
+
+
+class WlcApImportRequest(WlcSnmpRequest):
+    wlc_name: Optional[str] = Field(default=None, max_length=255)
+    site: Optional[str] = Field(default=None, max_length=255)
+    location: Optional[str] = Field(default=None, max_length=255)
+    rack: Optional[str] = Field(default=None, max_length=255)
+    aps: List[WlcApImportItem] = Field(default_factory=list)
+
+
+def _check_wlc_snmp_credentials(req: WlcSnmpRequest) -> None:
+    """Validate that the submitted SNMP credentials are usable (never logged)."""
+    if req.snmp_version == "v2c":
+        if not req.snmp_community or not req.snmp_community.strip():
+            raise HTTPException(status_code=400, detail="Community string is required for SNMP v2c")
+    elif req.snmp_version == "v3":
+        if not req.snmp_v3_user or not req.snmp_v3_user.strip():
+            raise HTTPException(status_code=400, detail="SNMP v3 username is required")
+    else:
+        raise HTTPException(status_code=400, detail="SNMP version must be v2c or v3")
+
+
+@router.post("/api/devices/wlc/aps")
+async def preview_wlc_access_points(req: WlcApPreviewRequest, session: AsyncSession = Depends(get_db)):
+    """Query a WLC via SNMP for its associated APs and current client counts."""
+    from core.snmp_engine import WlcSnmpError, fetch_wlc_access_points, normalize_mac_address
+
+    _check_wlc_snmp_credentials(req)
+    try:
+        aps = await fetch_wlc_access_points(
+            device_ip=req.wlc_ip,
+            snmp_version=req.snmp_version,
+            community=req.snmp_community,
+            v3_user=req.snmp_v3_user,
+            v3_auth=req.snmp_v3_auth,
+            v3_priv=req.snmp_v3_priv,
+        )
+    except WlcSnmpError as e:
+        logger.warning(f"WLC AP preview failed for {req.wlc_ip}: {e}")
+        raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        logger.warning(f"WLC AP preview error for {req.wlc_ip}: {e}")
+        raise HTTPException(status_code=502, detail="WLC AP preview failed — check IP, credentials and SNMP access")
+
+    result = await session.execute(select(Device.id, Device.ip_address, Device.ap_mac))
+    by_ip = {}
+    by_mac = {}
+    for dev_id, ip, mac in result.fetchall():
+        if ip:
+            by_ip[ip] = dev_id
+        norm_mac = normalize_mac_address(mac) if mac else None
+        if norm_mac:
+            by_mac[norm_mac] = dev_id
+    for ap in aps:
+        existing_id = by_mac.get(ap["mac"])
+        if existing_id is None and ap.get("ip_address"):
+            existing_id = by_ip.get(ap["ip_address"])
+        ap["already_monitored"] = existing_id is not None
+        ap["existing_device_id"] = existing_id
+    return {"aps": aps}
+
+
+@router.post("/api/devices/wlc/import")
+async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSession = Depends(get_db)):
+    """Create/update the WLC device and add selected APs linked to it in one transaction."""
+    from core.snmp_engine import normalize_mac_address
+
+    _check_wlc_snmp_credentials(req)
+    if not req.aps:
+        raise HTTPException(status_code=400, detail="Select at least one access point to import")
+    if len(req.aps) > MAX_WLC_AP_IMPORT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Import limit exceeded. Maximum {MAX_WLC_AP_IMPORT} access points per request.",
+        )
+
+    # Validate/normalize the selection before touching the database.
+    candidates = []
+    skipped = 0
+    seen_macs = set()
+    seen_ips = set()
+    for item in req.aps:
+        mac = normalize_mac_address(item.mac)
+        ip = item.ip_address
+        if not mac or ip == req.wlc_ip:
+            skipped += 1
+            continue
+        if mac in seen_macs or ip in seen_ips:
+            skipped += 1
+            continue
+        seen_macs.add(mac)
+        seen_ips.add(ip)
+        candidates.append((item, mac, ip))
+
+    site = (req.site or "").strip() or None
+    location = (req.location or "").strip() or None
+    rack = (req.rack or "").strip() or None
+
+    existing_devices = (await session.execute(select(Device))).scalars().all()
+    wlc = next((d for d in existing_devices if d.ip_address == req.wlc_ip), None)
+    existing_ips = {d.ip_address for d in existing_devices if d.ip_address}
+    existing_macs = set()
+    for d in existing_devices:
+        norm_mac = normalize_mac_address(d.ap_mac) if d.ap_mac else None
+        if norm_mac:
+            existing_macs.add(norm_mac)
+
+    wlc_created = False
+    if wlc is None:
+        wlc = Device(
+            name=(req.wlc_name or "").strip() or req.wlc_ip,
+            ip_address=req.wlc_ip,
+            device_type=WLC_DEVICE_TYPE,
+            site=site,
+            location=location,
+            rack=rack,
+            check_interval=get_default_check_interval(WLC_DEVICE_TYPE),
+            snmp_version=req.snmp_version,
+            snmp_community=req.snmp_community if req.snmp_version == "v2c" else None,
+            snmp_v3_user=req.snmp_v3_user if req.snmp_version == "v3" else None,
+            snmp_v3_auth=req.snmp_v3_auth if req.snmp_version == "v3" else None,
+            snmp_v3_priv=req.snmp_v3_priv if req.snmp_version == "v3" else None,
+        )
+        session.add(wlc)
+        await session.flush()
+        session.add(DeviceStatus(device_id=wlc.id, status="UNKNOWN", fail_count=0))
+        wlc_created = True
+    else:
+        wlc.device_type = WLC_DEVICE_TYPE
+        wlc.snmp_version = req.snmp_version
+        if req.snmp_version == "v2c":
+            wlc.snmp_community = req.snmp_community
+        else:
+            if req.snmp_v3_user:
+                wlc.snmp_v3_user = req.snmp_v3_user
+            if req.snmp_v3_auth:
+                wlc.snmp_v3_auth = req.snmp_v3_auth
+            if req.snmp_v3_priv:
+                wlc.snmp_v3_priv = req.snmp_v3_priv
+        await session.flush()
+    existing_ips.add(wlc.ip_address)
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    ap_interval = get_default_check_interval(AP_DEVICE_TYPE)
+    added_count = 0
+    for item, mac, ip in candidates:
+        if ip in existing_ips or mac in existing_macs:
+            skipped += 1
+            continue
+        ap = Device(
+            name=(item.name or "").strip() or mac,
+            ip_address=ip,
+            site=site,
+            location=location,
+            rack=rack,
+            device_type=AP_DEVICE_TYPE,
+            model=(item.model or "").strip() or None,
+            check_interval=ap_interval,
+            enabled=True,
+            snmp_version="None",
+            wlc_device_id=wlc.id,
+            ap_mac=mac,
+        )
+        session.add(ap)
+        await session.flush()
+        status = DeviceStatus(device_id=ap.id, status="UNKNOWN", fail_count=0)
+        if item.client_count is not None:
+            status.client_count = item.client_count
+            status.client_count_updated_at = now
+        if item.serial_number and item.serial_number.strip():
+            status.serial_number = item.serial_number.strip()
+        session.add(status)
+        existing_ips.add(ip)
+        existing_macs.add(mac)
+        added_count += 1
+
+    await session.commit()
+    await device_cache.refresh_from_db()
+
+    return {
+        "message": f"{added_count} access point(s) imported",
+        "wlc_device_id": wlc.id,
+        "wlc_created": wlc_created,
+        "added_count": added_count,
+        "skipped_count": skipped,
+    }
+
+
+@router.post("/api/devices/{device_id}/clients/refresh")
+async def refresh_device_clients(device_id: int, session: AsyncSession = Depends(get_db)):
+    """Fetch an imported AP's wireless client count on demand via its linked WLC."""
+    from core.snmp_engine import WlcSnmpError, fetch_wlc_ap_client_count
+
+    device = await get_device(session, device_id)
+    if not device:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if not device.wlc_device_id or not device.ap_mac:
+        raise HTTPException(status_code=400, detail="This device is not linked to a wireless controller")
+    wlc = await get_device(session, device.wlc_device_id)
+    if not wlc:
+        raise HTTPException(status_code=400, detail="Linked wireless controller no longer exists")
+    if wlc.snmp_version not in ("v2c", "v3"):
+        raise HTTPException(status_code=400, detail="SNMP is not enabled on the linked wireless controller")
+
+    t0 = time.monotonic()
+    try:
+        count = await fetch_wlc_ap_client_count(
+            device_ip=wlc.ip_address,
+            snmp_version=wlc.snmp_version,
+            ap_mac=device.ap_mac,
+            community=wlc.snmp_community,
+            v3_user=wlc.snmp_v3_user,
+            v3_auth=wlc.snmp_v3_auth,
+            v3_priv=wlc.snmp_v3_priv,
+        )
+    except WlcSnmpError as e:
+        logger.warning(f"AP client refresh failed for device {device_id} via WLC {wlc.id}: {e}")
+        raise HTTPException(status_code=502, detail=f"{e} — previous client count kept")
+    except Exception as e:
+        logger.warning(f"AP client refresh error for device {device_id} via WLC {wlc.id}: {e}")
+        raise HTTPException(status_code=502, detail="Client count refresh failed — previous client count kept")
+    if count is None:
+        raise HTTPException(status_code=502, detail="WLC did not report a client count for this AP — previous client count kept")
+    elapsed = round(time.monotonic() - t0, 2)
+
+    status_result = await session.execute(
+        select(DeviceStatus).where(DeviceStatus.device_id == device_id)
+    )
+    status = status_result.scalar_one_or_none()
+    if status is None:
+        status = DeviceStatus(device_id=device_id, status="UNKNOWN", fail_count=0)
+        session.add(status)
+    status.client_count = count
+    status.client_count_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    await session.commit()
+
+    return {
+        "message": "Client count updated",
         "elapsed_s": elapsed,
         "device": _device_to_dict(device, status),
     }

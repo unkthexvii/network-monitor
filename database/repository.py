@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import List, Optional
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from .models import (
     Device, DeviceStatus, Alert, TopologyLink, TopologyNode,
@@ -66,5 +66,11 @@ async def delete_device(session: AsyncSession, device_id: int):
         (TopologyLink.parent_device_id == device_id) |
         (TopologyLink.child_device_id == device_id)
     ))
+    # Unlink APs imported from this device (WLC) before removing it. The FK uses
+    # ON DELETE SET NULL, but older DBs migrated via ALTER TABLE have no FK, and
+    # SQLite may run with foreign_keys disabled.
+    await session.execute(
+        update(Device).where(Device.wlc_device_id == device_id).values(wlc_device_id=None)
+    )
     await session.execute(delete(Device).where(Device.id == device_id))
     await session.commit()
