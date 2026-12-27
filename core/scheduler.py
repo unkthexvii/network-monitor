@@ -130,7 +130,7 @@ async def backup_database(db_path: str | None = None, backup_dir: str | None = N
 
     Uses ``VACUUM INTO`` so the copy is compact and transactionally consistent
     even while the app is running in WAL mode. Only the newest ``keep`` backups
-    are retained (default 7).
+    are retained (default 3).
     """
     import aiosqlite
     import shutil

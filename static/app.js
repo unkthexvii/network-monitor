@@ -1320,6 +1320,35 @@
         return s !== '' && s !== '--';
     }
 
+    // Older SNMP snapshots stored OctetString values via prettyPrint(), which
+    // hex-encodes strings containing newlines/CR/non-ASCII bytes as "0x...".
+    // Decode those back to readable text for display; leave normal values alone.
+    function snmpDecodeHexText(val) {
+        const s = String(val);
+        const trimmed = s.trim();
+        if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(trimmed)) return s;
+        try {
+            const bytes = new Uint8Array((trimmed.length - 2) / 2);
+            for (let i = 0; i < bytes.length; i++) {
+                bytes[i] = parseInt(trimmed.slice(2 + i * 2, 4 + i * 2), 16);
+            }
+            if (typeof TextDecoder === 'undefined') return s;
+            let text = new TextDecoder('utf-8').decode(bytes);
+            if (text.indexOf('\uFFFD') !== -1) {
+                try {
+                    const alt = new TextDecoder('windows-1252').decode(bytes);
+                    if (alt.indexOf('\uFFFD') === -1) text = alt;
+                } catch (e) { /* windows-1252 unsupported */ }
+            }
+            text = text.replace(/\0/g, '').trim();
+            const printable = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+            if (text && printable.length / text.length >= 0.85 && /[A-Za-z]/.test(text)) {
+                return text;
+            }
+        } catch (e) { /* malformed hex, show original */ }
+        return s;
+    }
+
     function snmpIsWlc(dev) {
         const dtype = (dev.device_type || '').toLowerCase();
         return ['wireless controller (wlc)', 'controller', 'access point'].includes(dtype)
@@ -1380,7 +1409,7 @@
         const cls = marginClass || 'mb-2';
         return `<div class="${cls}">
             <div class="text-secondary mb-1" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">${escapeHtml(label)}</div>
-            <div class="text-white" style="font-size: 0.88rem; word-break: break-word;">${escapeHtml(valueText)}</div>
+            <div class="text-white" style="font-size: 0.88rem; word-break: break-word;">${escapeHtml(snmpDecodeHexText(valueText))}</div>
         </div>`;
     }
 
@@ -1406,7 +1435,7 @@
         }
 
         if (snmpHasValue(dev.sys_descr)) {
-            const descr = String(dev.sys_descr);
+            const descr = snmpDecodeHexText(dev.sys_descr);
             const longDescr = descr.length > 140 || descr.split('\n').length > 3;
             let descrStyle = 'font-size: 0.8rem; font-family: monospace; white-space: pre-wrap; word-break: break-word;';
             if (longDescr) {

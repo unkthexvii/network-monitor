@@ -114,7 +114,7 @@ All settings are in `core/config.py`. Override via environment variables:
 | `MONITOR_STAT_RETENTION_DAYS` | `7` | Minute stats retention (days) |
 | `MONITOR_EVENT_RETENTION_DAYS` | `90` | Alert history retention (days) |
 | `MONITOR_ARCHIVE_RETENTION_MONTHS` | `3` | Calendar months of archive DBs to keep (`0` = keep forever) |
-| `MONITOR_BACKUP_KEEP` | `7` | Number of automatic pre-cleanup backups to keep |
+| `MONITOR_BACKUP_KEEP` | `3` | Number of automatic pre-cleanup backups to keep |
 | `MONITOR_DATABASE_URL` | `sqlite+aiosqlite:///monitor.db` | Database path |
 | `MONITOR_DB_POOL_SIZE` | `3` | Connection pool size (SQLite WAL allows concurrent reads) |
 | `MONITOR_CACHE_TTL` | `60` | Dashboard/report cache TTL (seconds) |
@@ -179,7 +179,7 @@ powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
 - File: `monitor.db` in the application directory
 - Old data is automatically archived to `archives/archive_YYYY_MM.db`
 - Only the last **3 calendar months** of archive files are kept automatically (older archive files are deleted; configure with `MONITOR_ARCHIVE_RETENTION_MONTHS`)
-- Every cleanup run first creates a verified backup in `backups/` (newest 7 kept; configure with `MONITOR_BACKUP_KEEP`)
+- Every cleanup run first creates a verified backup in `backups/` (newest 3 kept; configure with `MONITOR_BACKUP_KEEP`)
 - Weekly VACUUM physically shrinks the database; weekly `PRAGMA quick_check` logs integrity status
 - Logs use one file per type (`logs/app.log`, `logs/snmp_failures.log`), truncated/rewritten in place — no `.1/.2` rotation copies
 - No separate database server required

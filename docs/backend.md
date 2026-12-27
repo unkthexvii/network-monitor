@@ -94,6 +94,7 @@ The core engines orchestrate network telemetry, threshold checks, debouncing, an
 - **Partial-Batch Tolerance:** If a multi-OID extra GET fails with an SNMP `errorStatus`, each extra OID is retried individually in request order so supported metrics still come back. Extra OID transport timeouts skip fallback table walks.
 - **Device-Specific Metrics:** Cisco switch CPU/memory/temperature, UPS battery status/charge, printer toner/pages/name, and server CPU load/storage size/used. Server storage values are converted from allocation units to bytes when `hrStorageAllocationUnits.1` is available; otherwise they are labelled as allocation units.
 - **OID Matching:** Responses are matched by exact numeric OID (including instance suffix) rather than suffix matching; unsupported OIDs (`NoSuchObject`, `NoSuchInstance`, `EndOfMibView`) are ignored.
+- **Text Decoding:** OCTET STRING values (including multi-line `sysDescr`, names, contacts, locations, and asset strings) are decoded from their raw bytes as UTF-8 with CP1252/Latin-1 fallback instead of `prettyPrint()`, which would hex-encode any string containing CR/LF or non-ASCII bytes into a `0x...` digit dump.
 - **Custom Data:** Extra metrics are stored as JSON in `snmp_custom_data`; only the lightweight aggregate snapshot is kept (no SNMP history, charts, alerts, or interface tables).
 
 ### Alert Engine (`core/alert_engine.py`)
@@ -106,7 +107,7 @@ The core engines orchestrate network telemetry, threshold checks, debouncing, an
 - **Minute Aggregator:** Every 60 seconds, flushes the ping buffer into MinuteStat records.
 - **Device Cache Refresh:** Every 30 seconds, re-syncs from DB to pick up adds/removes/edits.
 - **WAL Checkpoint:** Every 5 minutes, truncates the SQLite WAL to prevent unbounded growth.
-- **Daily Cleanup (2 AM):** Creates a verified backup in `backups/` (keeps newest 7), archives old data (stats >7d, alerts >90d) into monthly databases, prunes archive DBs beyond the 3-month retention window, and ensures report indexes exist on retained archives. Archive queries use parameterized SQL and validated identifiers.
+- **Daily Cleanup (2 AM):** Creates a verified backup in `backups/` (keeps newest 3, matching the 3-month archive retention), archives old data (stats >7d, alerts >90d) into monthly databases, prunes archive DBs beyond the 3-month retention window, and ensures report indexes exist on retained archives. Archive queries use parameterized SQL and validated identifiers.
 - **Weekly VACUUM (Sun 3 AM):** Pauses scheduler/disposes connection pool, runs VACUUM + `wal_checkpoint(TRUNCATE)` so the physical file shrinks, then resumes.
 - **Weekly Integrity Check (Sun 4 AM):** Runs `PRAGMA quick_check(20)` and logs the result (also exposed via `/api/diag/health`).
 - **Hourly Log Purge:** Removes stale `crash.log`; app logs are single files rewritten in place (no rotation backups).

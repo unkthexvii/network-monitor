@@ -155,6 +155,38 @@ def _safe_int(val_str):
         return None
 
 
+def _snmp_value_to_str(value):
+    """Return a readable string for an SNMP varbind value.
+
+    OctetString.prettyPrint() returns a hex string ("0x...") whenever a value
+    contains any byte outside printable ASCII, such as CR/LF in multi-line
+    sysDescr or UTF-8 text. Decode raw octet payloads as text instead so
+    descriptions stay readable; numeric and other types fall back to
+    prettyPrint().
+    """
+    as_octets = getattr(value, "asOctets", None)
+    if callable(as_octets):
+        try:
+            raw = bytes(as_octets())
+        except Exception:
+            raw = None
+        if raw is not None:
+            text = None
+            for encoding in ("utf-8", "cp1252", "latin-1"):
+                try:
+                    text = raw.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if text is None:
+                text = raw.decode("utf-8", "replace")
+            return text.replace("\x00", "").strip()
+    try:
+        return value.prettyPrint()
+    except Exception:
+        return str(value)
+
+
 def _oid_tuple(oid):
     """Convert a dotted OID string to a tuple of ints for ordering checks."""
     try:
@@ -222,7 +254,7 @@ async def _walk_wlc_client_count(engine, auth_data, device_ip):
             if oid_tuple is not None and current_tuple is not None and oid_tuple <= current_tuple:
                 break
 
-            count = _safe_int(val.prettyPrint())
+            count = _safe_int(_snmp_value_to_str(val))
             if count is not None:
                 total += count
                 found = True
@@ -299,7 +331,7 @@ async def _walk_wlc_table_count(engine, auth_data, device_ip, column,
                 rows_seen += 1
                 current_oid = oid
                 current_tuple = oid_tuple
-                if match_value is None or match_value(val.prettyPrint()):
+                if match_value is None or match_value(_snmp_value_to_str(val)):
                     count += 1
                 if rows_seen >= max_rows:
                     done = True
@@ -435,7 +467,7 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
                 val = varBind[1]
                 if _is_snmp_exception(val):
                     continue
-                val_str = val.prettyPrint()
+                val_str = _snmp_value_to_str(val)
                 field = sys_field_map.get(oid)
                 if field:
                     result[field] = val_str
@@ -541,7 +573,7 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
                         if _is_snmp_exception(val):
                             logger.debug(f"SNMP OID skipped for {device_ip}: {oid} = {val.__class__.__name__}")
                             continue
-                        val_str = val.prettyPrint()
+                        val_str = _snmp_value_to_str(val)
 
                         # ── Base OIDs ──
                         if oid == SNMP_OID_IFNUMBER:

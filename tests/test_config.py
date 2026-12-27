@@ -10,6 +10,8 @@ from core.config import (
     ONLINE_THRESHOLD,
     MINUTE_STAT_RETENTION_DAYS,
     EVENT_HISTORY_RETENTION_DAYS,
+    ARCHIVE_RETENTION_MONTHS,
+    BACKUP_RETENTION_COUNT,
     DATABASE_URL,
     CACHE_TTL_SECONDS,
     READONLY,
@@ -48,6 +50,11 @@ def test_retention_days_are_ints():
     assert isinstance(EVENT_HISTORY_RETENTION_DAYS, int)
     assert MINUTE_STAT_RETENTION_DAYS > 0
     assert EVENT_HISTORY_RETENTION_DAYS > 0
+
+
+def test_backup_retention_matches_archive_retention():
+    assert ARCHIVE_RETENTION_MONTHS == 3
+    assert BACKUP_RETENTION_COUNT == 3
 
 
 def test_database_url_is_string():

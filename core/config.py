@@ -27,7 +27,8 @@ ARCHIVE_RETENTION_MONTHS = int(os.getenv("MONITOR_ARCHIVE_RETENTION_MONTHS", "3"
 DATABASE_URL = os.getenv("MONITOR_DATABASE_URL", "sqlite+aiosqlite:///monitor.db")
 DB_POOL_SIZE = int(os.getenv("MONITOR_DB_POOL_SIZE", "3"))
 # Automatic backups created in <db_dir>/backups before every cleanup run.
-BACKUP_RETENTION_COUNT = int(os.getenv("MONITOR_BACKUP_KEEP", "7"))
+# Keep the same count (3) as archive retention months.
+BACKUP_RETENTION_COUNT = int(os.getenv("MONITOR_BACKUP_KEEP", "3"))
 
 # === Dashboard Cache ===
 CACHE_TTL_SECONDS = int(os.getenv("MONITOR_CACHE_TTL", "60"))

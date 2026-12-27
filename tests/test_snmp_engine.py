@@ -1107,3 +1107,82 @@ async def test_extra_oid_error_returns_base_result():
     assert result is not None
     assert result["sys_name"] == "TestDevice"
     assert "custom_data" not in result
+
+
+# =====================================================================
+#  OCTET STRING text decoding (multi-line / non-ASCII sysDescr)
+# =====================================================================
+
+class _OctetValue:
+    """Simulates PySNMP OctetString: prettyPrint() hexifies non-printable bytes."""
+
+    def __init__(self, raw: bytes):
+        self._raw = raw
+
+    def asOctets(self):
+        return self._raw
+
+    def prettyPrint(self):
+        return "0x" + self._raw.hex()
+
+
+class _OctetVarBind:
+    def __init__(self, oid, raw: bytes):
+        self._oid = oid
+        self._value = _OctetValue(raw)
+
+    def __getitem__(self, idx):
+        if idx == 0:
+            return _Oid(self._oid)
+        if idx == 1:
+            return self._value
+        raise IndexError(idx)
+
+
+def test_snmp_value_to_str_decodes_multiline_octet_string():
+    from core.snmp_engine import _snmp_value_to_str
+    raw = b"Cisco IOS Software, C2960 Software\r\nCopyright (c) 1986-2009 by Cisco Systems\r\nCompiled Mon 09-Mar-09"
+    val = _OctetValue(raw)
+    # Confirm the simulation reproduces the prettyPrint() hex dump bug.
+    assert val.prettyPrint().startswith("0x")
+    text = _snmp_value_to_str(val)
+    assert text == raw.decode("utf-8")
+    assert "\r\n" in text
+    assert not text.startswith("0x")
+
+
+def test_snmp_value_to_str_utf8_and_cp1252_fallbacks():
+    from core.snmp_engine import _snmp_value_to_str
+    assert _snmp_value_to_str(_OctetValue("Café switch – Floor 2".encode("utf-8"))) == "Café switch – Floor 2"
+    # CP1252 byte 0xE9 is invalid UTF-8; decoder must fall back to CP1252.
+    assert _snmp_value_to_str(_OctetValue("Café switch".encode("cp1252"))) == "Café switch"
+    # Integer-like objects without asOctets() keep using prettyPrint().
+    assert _snmp_value_to_str(FakeVarBind("1.3.6.1.2.1.1.3.0", "12345")[1]) == "12345"
+
+
+@pytest.mark.asyncio
+async def test_fetch_snmp_multiline_descr_is_not_hexified():
+    from core.snmp_engine import fetch_snmp_data
+    descr_raw = b"Cisco IOS Software, C2960 Software\r\nCopyright (c) 1986-2009 by Cisco Systems\r\nCompiled Mon 09-Mar-09"
+    sys_binds = [
+        FakeVarBind("1.3.6.1.2.1.1.5.0", "ACC-SW-01"),
+        _OctetVarBind("1.3.6.1.2.1.1.1.0", descr_raw),
+        FakeVarBind("1.3.6.1.2.1.1.3.0", "1234500"),
+        _OctetVarBind("1.3.6.1.2.1.1.4.0", b"noc@example.com"),
+        _OctetVarBind("1.3.6.1.2.1.1.6.0", "Floor 2 – Rack A".encode("utf-8")),
+    ]
+    with patch("core.snmp_engine.getCmd", side_effect=_make_mock_get_cmd(
+        first_response=(None, None, None, sys_binds),
+        second_response=(None, None, None, []),
+    )):
+        with patch("core.snmp_engine.get_snmp_engine", return_value=MagicMock()):
+            result = await fetch_snmp_data(
+                device_ip="10.0.0.36", snmp_version="v2c",
+                community="public", device_type="Switch",
+            )
+    assert result is not None
+    assert result["sys_descr"] == descr_raw.decode("utf-8")
+    assert not result["sys_descr"].startswith("0x")
+    assert result["sys_name"] == "ACC-SW-01"
+    assert result["sys_contact"] == "noc@example.com"
+    assert result["sys_location"] == "Floor 2 – Rack A"
