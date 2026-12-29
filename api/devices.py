@@ -839,6 +839,22 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
     }
 
 
+@router.get("/api/devices/{device_id}/aps")
+async def read_device_aps(device_id: int, session: AsyncSession = Depends(get_db)):
+    """List the access points imported from (linked to) a wireless controller."""
+    device = await get_device(session, device_id)
+    if not device:
+        raise HTTPException(status_code=404, detail="Device not found")
+    result = await session.execute(
+        select(Device, DeviceStatus)
+        .outerjoin(DeviceStatus, Device.id == DeviceStatus.device_id)
+        .where(Device.wlc_device_id == device_id)
+        .order_by(func.lower(Device.name), Device.id)
+    )
+    aps = [_device_to_dict(ap, status_rec) for ap, status_rec in result]
+    return {"device_id": device_id, "count": len(aps), "aps": aps}
+
+
 @router.post("/api/devices/{device_id}/clients/refresh")
 async def refresh_device_clients(device_id: int, session: AsyncSession = Depends(get_db)):
     """Fetch an imported AP's wireless client count on demand via its linked WLC."""

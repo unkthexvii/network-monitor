@@ -280,9 +280,10 @@ _PUBLIC_GET_PATHS = frozenset({
 })
 
 # Public GET endpoints with a dynamic path segment (numeric device id).
-# Per-device ping stats must stay readable in lock/read-only mode.
+# Per-device ping stats and WLC-linked AP lists must stay readable in lock/read-only mode.
 _PUBLIC_GET_PATTERNS = (
     re.compile(r"^/api/devices/[0-9]+/stats$"),
+    re.compile(r"^/api/devices/[0-9]+/aps$"),
 )
 
 

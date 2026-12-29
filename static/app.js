@@ -1567,9 +1567,74 @@
         if (infoEl) {
             const wlc = (window.allDevices || []).find(d => d.id === dev.wlc_device_id);
             let info = 'AP MAC: <span style="font-family: monospace;">' + escapeHtml(dev.ap_mac) + '</span>';
-            if (wlc) info += '<br>WLC: ' + escapeHtml(wlc.name || wlc.ip_address);
+            if (wlc) {
+                const wlcName = wlc.name || '';
+                const wlcIp = wlc.ip_address || '';
+                const label = wlcName && wlcIp && wlcName !== wlcIp
+                    ? wlcName + ' (' + wlcIp + ')'
+                    : (wlcName || wlcIp);
+                info += '<br>WLC: ' + escapeHtml(label || ('#' + dev.wlc_device_id));
+            } else {
+                info += '<br>WLC: #' + escapeHtml(String(dev.wlc_device_id));
+            }
             infoEl.innerHTML = info;
         }
+    }
+
+    // Access points imported from a WLC. Loads the linked AP list from the
+    // local DB on open (no controller query) for the WLC detail panel.
+    function renderWlcApsSection(dev) {
+        const section = document.getElementById('wlcApsSection');
+        if (!section) return;
+        const isWlc = !!(dev && dev.device_type === 'Wireless Controller (WLC)');
+        section.style.display = isWlc ? 'block' : 'none';
+        if (!isWlc) return;
+
+        const listEl = document.getElementById('wlcApsList');
+        const countEl = document.getElementById('detailWlcApCount');
+        if (countEl) countEl.innerText = '\u2026';
+        if (!listEl) return;
+        listEl.innerHTML = '<div class="text-secondary fst-italic py-1">Loading...</div>';
+
+        const devId = dev.id;
+        fetch(`/api/devices/${devId}/aps`, {credentials: 'include'})
+            .then(r => {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            })
+            .then(data => {
+                if (!window.currentOpenDevice || window.currentOpenDevice.id !== devId) return;
+                const aps = (data && Array.isArray(data.aps)) ? data.aps : [];
+                if (countEl) countEl.innerText = String(aps.length);
+                if (!aps.length) {
+                    listEl.innerHTML = '<div class="text-secondary fst-italic py-1">No access points imported from this controller yet.</div>';
+                    return;
+                }
+                listEl.innerHTML = aps.map((ap, idx) => {
+                    const apStatus = !ap.enabled ? 'PAUSED' : (ap.status || 'UNKNOWN');
+                    const colorClass = apStatus === 'ONLINE' ? 'success' : (apStatus === 'OFFLINE' ? 'danger' : (apStatus === 'PAUSED' ? 'warning' : 'secondary'));
+                    const indClass = apStatus === 'ONLINE' ? 'online' : (apStatus === 'OFFLINE' ? 'offline' : (apStatus === 'PAUSED' ? 'attention' : 'unknown'));
+                    const enc = encodeURIComponent(JSON.stringify(ap));
+                    const clients = snmpHasValue(ap.client_count) ? snmpFormatCount(ap.client_count) + ' clients' : '';
+                    const border = idx === aps.length - 1 ? 'none' : '1px solid #1f1f1f';
+                    const sub = [ap.ip_address, ap.ap_mac].filter(Boolean).join(' \u00b7 ');
+                    return `<div class="d-flex justify-content-between align-items-center gap-2 py-2 px-1" data-action="open-device" data-device="${escapeHtml(enc)}" title="Open AP details" style="cursor: pointer; border-bottom: ${border};">
+                        <div style="min-width: 0;">
+                            <div class="text-white text-truncate">${escapeHtml(ap.name || ap.ip_address || 'Access Point')}</div>
+                            <div class="text-secondary text-truncate" style="font-size: 0.7rem; font-family: monospace;">${escapeHtml(sub)}</div>
+                        </div>
+                        <div class="text-end text-nowrap">
+                            <div class="text-${colorClass} fw-bold" style="font-size: 0.72rem;"><span class="indicator ind-${indClass}"></span>${escapeHtml(apStatus)}</div>
+                            ${clients ? `<div class="text-secondary" style="font-size: 0.7rem;">${escapeHtml(clients)}</div>` : ''}
+                        </div>
+                    </div>`;
+                }).join('');
+            })
+            .catch(() => {
+                if (!window.currentOpenDevice || window.currentOpenDevice.id !== devId) return;
+                if (countEl) countEl.innerText = '?';
+                listEl.innerHTML = '<div class="text-danger fst-italic py-1">Failed to load linked access points.</div>';
+            });
     }
 
     // =========================================================
@@ -1612,6 +1677,7 @@
         const editSnmpPriv = document.getElementById('editSnmpPriv'); if (editSnmpPriv) { editSnmpPriv.value = ''; editSnmpPriv.placeholder = 'Leave blank to keep current'; }
 
         renderSnmpDetails(dev);
+        renderWlcApsSection(dev);
         renderApClientsDetails(dev);
 
         // Disable all input/select/textarea fields in detail panel when readonly
@@ -1625,7 +1691,10 @@
             if (el) el.classList.toggle('d-none', detailReadonly);
         });
 
-        new bootstrap.Offcanvas(document.getElementById('deviceDetailPanel')).show();
+        const detailPanel = document.getElementById('deviceDetailPanel');
+        const detailBody = detailPanel ? detailPanel.querySelector('.offcanvas-body') : null;
+        if (detailBody) detailBody.scrollTop = 0;
+        bootstrap.Offcanvas.getOrCreateInstance(detailPanel).show();
     };
 
     // Fetch vitals helper

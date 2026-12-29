@@ -67,6 +67,20 @@ async def test_device_stats_with_query_string_path_is_public():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
+@pytest.mark.parametrize("readonly", [True, False])
+async def test_device_aps_public_in_readonly_and_unauthenticated(method, readonly):
+    called = []
+    request = _make_request(method, "/api/devices/42/aps")
+
+    with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=readonly)):
+        response = await main.auth_guard(request, _call_next_ok(called))
+
+    assert response == "ok"
+    assert called == [method]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "path",
     [
@@ -75,6 +89,8 @@ async def test_device_stats_with_query_string_path_is_public():
         "/api/devices/1/stats/extra",
         "/api/devices/1/snmp",
         "/api/devices/1/statsx",
+        "/api/devices/abc/aps",
+        "/api/devices/1/apsx",
     ],
 )
 async def test_non_stats_device_paths_blocked_in_readonly(path):

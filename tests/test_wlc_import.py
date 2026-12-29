@@ -17,6 +17,7 @@ from api.devices import (
     WlcApPreviewRequest,
     import_wlc_access_points,
     preview_wlc_access_points,
+    read_device_aps,
     refresh_device_clients,
 )
 from core.snmp_engine import WlcSnmpError
@@ -636,6 +637,72 @@ async def test_refresh_clients_rejects_unlinked_and_missing_devices(tmp_path):
 
             mock_fetch.assert_not_awaited()
             assert no_snmp_wlc_id and dangling_wlc_id
+    finally:
+        await engine.dispose()
+
+
+# ── Linked AP listing for device detail ──────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_read_device_aps_lists_only_linked_aps_sorted_by_name(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            wlc = Device(name="WLC-Main", ip_address="10.0.0.5", device_type="Wireless Controller (WLC)")
+            other_wlc = Device(name="WLC-Branch", ip_address="10.0.0.6", device_type="Wireless Controller (WLC)")
+            session.add_all([wlc, other_wlc])
+            await session.flush()
+
+            ap_caps = Device(
+                name="AP-2", ip_address="10.0.0.52", device_type="Access Point",
+                wlc_device_id=wlc.id, ap_mac="00:11:22:33:44:52",
+            )
+            ap_lower = Device(
+                name="ap-1", ip_address="10.0.0.51", device_type="Access Point",
+                wlc_device_id=wlc.id, ap_mac="00:11:22:33:44:51",
+            )
+            ap_other = Device(
+                name="AP-Branch", ip_address="10.0.0.61", device_type="Access Point",
+                wlc_device_id=other_wlc.id, ap_mac="00:11:22:33:44:61",
+            )
+            ap_unlinked = Device(
+                name="AP-Unlinked", ip_address="10.0.0.60", device_type="Access Point",
+            )
+            session.add_all([ap_caps, ap_lower, ap_other, ap_unlinked])
+            await session.flush()
+            session.add_all([
+                DeviceStatus(device_id=wlc.id, status="ONLINE", fail_count=0),
+                DeviceStatus(device_id=other_wlc.id, status="ONLINE", fail_count=0),
+                DeviceStatus(
+                    device_id=ap_caps.id, status="OFFLINE", fail_count=1,
+                ),
+                DeviceStatus(
+                    device_id=ap_lower.id, status="ONLINE", fail_count=0,
+                    client_count=5, client_count_updated_at=datetime(2025, 2, 1, 12, 0, 0),
+                ),
+                DeviceStatus(device_id=ap_other.id, status="ONLINE", fail_count=0),
+                DeviceStatus(device_id=ap_unlinked.id, status="ONLINE", fail_count=0),
+            ])
+            await session.commit()
+
+            resp = await read_device_aps(wlc.id, session=session)
+            assert resp["device_id"] == wlc.id
+            assert resp["count"] == 2
+            # Case-insensitive name ordering; only APs linked to this WLC.
+            assert [ap["name"] for ap in resp["aps"]] == ["ap-1", "AP-2"]
+            first, second = resp["aps"]
+            assert first["status"] == "ONLINE"
+            assert first["client_count"] == 5
+            assert first["client_count_updated_at"].endswith("+00:00")
+            assert first["wlc_device_id"] == wlc.id
+            assert first["ap_mac"] == "00:11:22:33:44:51"
+            assert second["status"] == "OFFLINE"
+            assert second["client_count"] is None
+
+            with pytest.raises(HTTPException) as exc_info:
+                await read_device_aps(999999, session=session)
+            assert exc_info.value.status_code == 404
     finally:
         await engine.dispose()
 
