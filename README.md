@@ -86,12 +86,12 @@ SNMP is fetched on demand: open the device's detail panel and click **Refresh** 
 
 ### 4. Import APs from WLC (Optional)
 1. Go to **Device Management** → **Import APs from WLC**
-2. Enter the wireless controller's IP address and SNMP credentials (v2c community or v3 user/auth/priv)
+2. Enter the wireless controller's IP address and SNMP credentials (v2c community or v3 user/auth/priv). If the WLC is already in the device list with working SNMP settings, leave the credentials blank to reuse them
 3. Click **Fetch Access Points** — the controller's associated APs are listed with their current client count
 4. Tick the APs to import (already-monitored APs are disabled), optionally set a shared Site/Location/Rack
 5. Click **Import Selected APs**
 
-Supported controllers: Cisco AireOS, Cisco Catalyst 9800 (IOS-XE), ArubaOS controllers, and Aruba Instant. The WLC is added (or updated) as a device with the entered SNMP settings, and each imported AP is added as a ping-only **Access Point** (no SNMP credentials are copied to the APs). When a WLC is deleted, its imported APs stay monitored but become unlinked.
+Supported controllers: Cisco AireOS (including 4400 series), Cisco Catalyst 9800 (IOS-XE), ArubaOS controllers, and Aruba Instant. The WLC is added (or updated) as a device with the entered SNMP settings (reused settings are kept as-is), and each imported AP is added as a ping-only **Access Point** (no SNMP credentials are copied to the APs). When a WLC is deleted, its imported APs stay monitored but become unlinked.
 
 Each imported AP shows a **Wireless Clients** block in its detail panel with the last known client count and fetch time. Click **Refresh** there to query the linked controller on demand — nothing is polled in the background. If the controller does not report a count for that AP, the count is shown as `—` (never a fake `0`).
 

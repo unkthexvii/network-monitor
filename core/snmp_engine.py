@@ -52,14 +52,15 @@ SNMP_OID_WLC_ARUBA_IAP_AP_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.2"
 SNMP_OID_WLC_ARUBA_IAP_CLIENT_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.4.1.5"
 # ── Per-AP tables (Import APs from WLC / on-demand AP client counts) ──
 # Cisco AireOS: AIRESPACE-WIRELESS-MIB bsnAPTable (entry 2.2.1.1, indexed by
-# bsnAPDot3MacAddress) and bsnAPIfLoadParametersTable (entry 2.2.1.13.1,
-# index MAC + slot). AP MACs are derived from the table row index.
+# bsnAPDot3MacAddress) and bsnAPIfLoadParametersTable (entry 2.2.13.1,
+# index MAC + slot; bsnAPIfLoadParametersTable ::= { bsnAP 13 }). AP MACs are
+# derived from the table row index.
 SNMP_OID_AIREOS_AP_NAME = "1.3.6.1.4.1.14179.2.2.1.1.3"
 SNMP_OID_AIREOS_AP_OPER_STATUS = SNMP_OID_WLC_CISCO_AP_STATUS  # ...2.2.1.1.6
 SNMP_OID_AIREOS_AP_MODEL = "1.3.6.1.4.1.14179.2.2.1.1.16"
 SNMP_OID_AIREOS_AP_SERIAL = "1.3.6.1.4.1.14179.2.2.1.1.17"
 SNMP_OID_AIREOS_AP_IP = "1.3.6.1.4.1.14179.2.2.1.1.19"
-SNMP_OID_AIREOS_AP_LOAD_CLIENTS = "1.3.6.1.4.1.14179.2.2.1.13.1.4"
+SNMP_OID_AIREOS_AP_LOAD_CLIENTS = "1.3.6.1.4.1.14179.2.2.13.1.4"
 # Cisco Catalyst 9800 (IOS-XE): CISCO-LWAPP-AP-MIB cLApTable (entry 9.9.513.1.1.1.1)
 # and cLApExtTable (entry 9.9.513.1.1.10.1).
 SNMP_OID_IOSXE_AP_NAME = "1.3.6.1.4.1.9.9.513.1.1.1.1.5"
@@ -652,6 +653,67 @@ async def _fetch_wlc_aps_aruba_instant(engine, auth_data, device_ip):
                              status_map=statuses, status_check=_is_ap_up_status)
 
 
+def _extract_scalar(var_binds, oid):
+    """Return one scalar value from a GET response as text, or None."""
+    for var_bind in (var_binds or []):
+        if var_bind[0].prettyPrint() == oid and not _is_snmp_exception(var_bind[1]):
+            return _snmp_value_to_str(var_bind[1])
+    return None
+
+
+async def _get_wlc_identity(engine, auth_data, device_ip):
+    """Return (sys_descr, sys_name) from a WLC using single-OID GETs.
+
+    Older AireOS controllers (e.g. 4400 series) can be unreliable with
+    multi-OID GET batches, so probe sysDescr and sysName separately. Failing
+    to read sysDescr is fatal; sysName is optional and only a platform hint.
+    """
+    try:
+        _result = await getCmd(
+            engine,
+            auth_data,
+            UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES),
+            ContextData(),
+            ObjectType(ObjectIdentity(SNMP_OID_SYSDESCR)),
+            lookupMib=False,
+        )
+        errorIndication, errorStatus, _errorIndex, varBinds = await _result
+    except Exception as e:
+        logger.warning(f"WLC AP SNMP query exception for {device_ip}: {e}")
+        raise WlcSnmpError(
+            f"WLC did not respond to SNMP ({e}) — check IP, credentials and SNMP access"
+        )
+    if errorIndication:
+        logger.info(f"WLC AP SNMP query failed for {device_ip}: {errorIndication}")
+        raise WlcSnmpError(
+            f"WLC did not respond to SNMP ({errorIndication}) — check IP, credentials and SNMP access"
+        )
+    if errorStatus:
+        status_text = getattr(errorStatus, "prettyPrint", lambda: str(errorStatus))()
+        logger.info(f"WLC AP SNMP query rejected for {device_ip}: {status_text}")
+        raise WlcSnmpError(f"WLC rejected the SNMP request ({status_text}) — check credentials and SNMP access")
+    sys_descr = _extract_scalar(varBinds, SNMP_OID_SYSDESCR)
+
+    sys_name = None
+    try:
+        _name_result = await getCmd(
+            engine,
+            auth_data,
+            UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES),
+            ContextData(),
+            ObjectType(ObjectIdentity(SNMP_OID_SYSNAME)),
+            lookupMib=False,
+        )
+        name_indication, name_status, _name_index, name_binds = await _name_result
+        if name_indication or name_status:
+            logger.debug(f"WLC AP SNMP sysName query failed for {device_ip}: {name_indication or name_status}")
+        else:
+            sys_name = _extract_scalar(name_binds, SNMP_OID_SYSNAME)
+    except Exception as e:
+        logger.debug(f"WLC AP SNMP sysName query exception for {device_ip}: {e}")
+    return sys_descr, sys_name
+
+
 async def fetch_wlc_access_points(device_ip, snmp_version, community=None, v3_user=None,
                                   v3_auth=None, v3_priv=None, engine=None):
     """Read associated APs (with per-AP client counts) from a wireless controller.
@@ -666,39 +728,7 @@ async def fetch_wlc_access_points(device_ip, snmp_version, community=None, v3_us
     if engine is None:
         engine = await get_snmp_engine()
 
-    try:
-        _result = await getCmd(
-            engine,
-            auth_data,
-            UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES),
-            ContextData(),
-            ObjectType(ObjectIdentity(SNMP_OID_SYSDESCR)),
-            ObjectType(ObjectIdentity(SNMP_OID_SYSNAME)),
-            lookupMib=False,
-        )
-        errorIndication, errorStatus, _errorIndex, varBinds = await _result
-    except Exception as e:
-        logger.warning(f"WLC AP SNMP query exception for {device_ip}: {e}")
-        raise WlcSnmpError("WLC did not respond to SNMP — check IP, credentials and SNMP access")
-    if errorIndication:
-        logger.info(f"WLC AP SNMP query failed for {device_ip}: {errorIndication}")
-        raise WlcSnmpError("WLC did not respond to SNMP — check IP, credentials and SNMP access")
-    if errorStatus:
-        status_text = getattr(errorStatus, "prettyPrint", lambda: str(errorStatus))()
-        logger.info(f"WLC AP SNMP query rejected for {device_ip}: {status_text}")
-        raise WlcSnmpError(f"WLC rejected the SNMP request ({status_text}) — check credentials and SNMP access")
-
-    sys_descr = None
-    sys_name = None
-    for varBind in (varBinds or []):
-        oid = varBind[0].prettyPrint()
-        val = varBind[1]
-        if _is_snmp_exception(val):
-            continue
-        if oid == SNMP_OID_SYSDESCR:
-            sys_descr = _snmp_value_to_str(val)
-        elif oid == SNMP_OID_SYSNAME:
-            sys_name = _snmp_value_to_str(val)
+    sys_descr, sys_name = await _get_wlc_identity(engine, auth_data, device_ip)
 
     platform = _detect_wlc_platform(sys_descr, sys_name)
     builders = [

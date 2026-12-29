@@ -144,6 +144,85 @@ async def test_preview_requires_snmp_credentials(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_preview_with_blank_credentials_reuses_saved_wlc_snmp_settings(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            await _add_device(
+                session, ip_address="10.0.0.5", name="WLC-Main",
+                device_type="Wireless Controller (WLC)", snmp_version="v3",
+                snmp_community=None, snmp_v3_user="snmpuser",
+                snmp_v3_auth="authpass", snmp_v3_priv="privpass",
+            )
+            aps = [{"mac": "00:11:22:33:44:01", "name": "AP-1", "ip_address": "10.0.0.51",
+                    "model": "M1", "serial_number": "S1", "client_count": 2}]
+            mock_fetch = AsyncMock(return_value=aps)
+            with patch("core.snmp_engine.fetch_wlc_access_points", new=mock_fetch):
+                resp = await preview_wlc_access_points(
+                    WlcApPreviewRequest(wlc_ip="10.0.0.5", snmp_version="v2c", snmp_community=""),
+                    session=session,
+                )
+
+            mock_fetch.assert_awaited_once_with(
+                device_ip="10.0.0.5", snmp_version="v3", community=None,
+                v3_user="snmpuser", v3_auth="authpass", v3_priv="privpass",
+            )
+            assert len(resp["aps"]) == 1
+            assert "privpass" not in str(resp)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_preview_trims_whitespace_around_community(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            mock_fetch = AsyncMock(return_value=[])
+            with patch("core.snmp_engine.fetch_wlc_access_points", new=mock_fetch):
+                await preview_wlc_access_points(
+                    WlcApPreviewRequest(wlc_ip="10.0.0.5", snmp_version="v2c",
+                                        snmp_community="  public \n"),
+                    session=session,
+                )
+            mock_fetch.assert_awaited_once_with(
+                device_ip="10.0.0.5", snmp_version="v2c", community="public",
+                v3_user=None, v3_auth=None, v3_priv=None,
+            )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_preview_failure_hints_saved_credentials_without_leaking_them(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            await _add_device(
+                session, ip_address="10.0.0.5", name="WLC-Main",
+                device_type="Wireless Controller (WLC)", snmp_version="v2c",
+                snmp_community="saved-secret",
+            )
+            with patch(
+                "core.snmp_engine.fetch_wlc_access_points",
+                new=AsyncMock(side_effect=WlcSnmpError("WLC did not respond to SNMP (RequestTimedOut)")),
+            ):
+                with pytest.raises(HTTPException) as exc_info:
+                    await preview_wlc_access_points(
+                        WlcApPreviewRequest(wlc_ip="10.0.0.5", snmp_version="v2c",
+                                            snmp_community="typed-secret"),
+                        session=session,
+                    )
+            assert exc_info.value.status_code == 502
+            assert "did not respond" in exc_info.value.detail
+            assert "leave the SNMP credentials blank" in exc_info.value.detail
+            assert "typed-secret" not in exc_info.value.detail
+            assert "saved-secret" not in exc_info.value.detail
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_preview_maps_snmp_errors_to_502_and_never_leaks_community(tmp_path):
     engine, session_factory = await _make_db(tmp_path)
     try:
@@ -285,6 +364,51 @@ async def test_import_into_existing_wlc_skips_duplicates_and_wlc_ip(tmp_path):
             )).scalars().all()
             assert [d.name for d in imported] == ["AP-New"]
             assert len((await session.execute(select(Device))).scalars().all()) == 3
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_with_blank_credentials_keeps_saved_wlc_snmp_settings(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            wlc_id = await _add_device(
+                session, ip_address="10.0.0.5", name="Existing-WLC",
+                device_type="Wireless Controller (WLC)",
+                snmp_version="v2c", snmp_community="saved-community",
+            )
+            req = _import_req(
+                [_ap("00:11:22:33:44:01", "10.0.0.51")],
+                snmp_version="v2c", snmp_community="",
+            )
+            with patch("api.devices.device_cache.refresh_from_db", new=AsyncMock()):
+                resp = await import_wlc_access_points(req, session=session)
+
+            assert resp["wlc_created"] is False
+            assert resp["wlc_device_id"] == wlc_id
+            assert resp["added_count"] == 1
+            wlc = await session.get(Device, wlc_id)
+            assert wlc.snmp_version == "v2c"
+            assert wlc.snmp_community == "saved-community"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_blank_credentials_without_existing_device_is_rejected(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            req = _import_req(
+                [_ap("00:11:22:33:44:01", "10.0.0.51")],
+                snmp_version="v2c", snmp_community="  ",
+            )
+            with pytest.raises(HTTPException) as exc_info:
+                await import_wlc_access_points(req, session=session)
+            assert exc_info.value.status_code == 400
+            assert "Community string is required" in exc_info.value.detail
+            assert (await session.execute(select(Device))).scalars().all() == []
     finally:
         await engine.dispose()
 

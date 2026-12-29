@@ -137,6 +137,12 @@ def _aireos_responses():
     ]
 
 
+def test_aireos_client_count_oid_matches_mib():
+    # AIRESPACE-WIRELESS-MIB: bsnAPIfLoadParametersTable ::= { bsnAP 13 },
+    # entry .1, bsnAPIfLoadNumOfClients .4 (index: bsnAPDot3MacAddress + slot).
+    assert se.SNMP_OID_AIREOS_AP_LOAD_CLIENTS == "1.3.6.1.4.1.14179.2.2.13.1.4"
+
+
 def test_normalize_mac_address_formats():
     assert normalize_mac_address("00:11:22:33:44:55") == "00:11:22:33:44:55"
     assert normalize_mac_address("aa-bb-cc-dd-ee-ff") == "AA:BB:CC:DD:EE:FF"
@@ -163,6 +169,36 @@ def test_detect_wlc_platform_hints():
     assert _detect_wlc_platform("ArubaOS (MODEL: 7210)") == "arubaos"
     assert _detect_wlc_platform("ArubaOS (MODEL: IAP-365)") == "aruba_instant"
     assert _detect_wlc_platform("Linux 5.10") is None
+
+
+@pytest.mark.asyncio
+async def test_wlc_identity_uses_single_oid_gets_and_tolerates_sysname_failure():
+    get_calls = []
+
+    async def mock_get_cmd(*args, **kwargs):
+        get_calls.append(args)
+        requested = repr(args[4])
+        async def _inner():
+            if se.SNMP_OID_SYSDESCR in requested:
+                return (None, None, None, [FakeVarBind(se.SNMP_OID_SYSDESCR, "Cisco Controller")])
+            return ("RequestTimedOut", None, None, [])
+        return _inner()
+
+    bulk, calls = _bulk_sequence(_aireos_responses())
+    with patch("core.snmp_engine.getCmd", side_effect=mock_get_cmd), \
+            patch("core.snmp_engine.bulkCmd", side_effect=bulk), \
+            patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
+        aps = await fetch_wlc_access_points("10.0.0.10", "v2c", community="public")
+
+    # One varbind per GET (no multi-OID batch), sysDescr first then sysName.
+    assert len(get_calls) == 2
+    assert len(get_calls[0]) == 5  # engine, auth, target, context, one ObjectType
+    assert se.SNMP_OID_SYSDESCR in repr(get_calls[0][4])
+    assert se.SNMP_OID_SYSNAME not in repr(get_calls[0][4])
+    assert se.SNMP_OID_SYSNAME in repr(get_calls[1][4])
+    # sysDescr alone ("Cisco Controller") still hints AireOS, so its table is first.
+    assert len(calls) == 6
+    assert [ap["name"] for ap in aps] == ["AP-Lobby", "AP-Warehouse"]
 
 
 @pytest.mark.asyncio
@@ -364,6 +400,17 @@ async def test_fetch_wlc_access_points_timeout_raises_clear_error():
         with pytest.raises(WlcSnmpError) as exc_info:
             await fetch_wlc_access_points("10.0.0.10", "v2c", community="public")
     assert "did not respond" in str(exc_info.value)
+    assert "RequestTimedOut" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_fetch_wlc_access_points_transport_exception_includes_reason():
+    with patch("core.snmp_engine.getCmd", side_effect=OSError("network unreachable")), \
+            patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
+        with pytest.raises(WlcSnmpError) as exc_info:
+            await fetch_wlc_access_points("10.0.0.10", "v2c", community="public")
+    assert "did not respond" in str(exc_info.value)
+    assert "network unreachable" in str(exc_info.value)
 
 
 @pytest.mark.asyncio

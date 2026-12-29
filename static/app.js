@@ -2447,8 +2447,8 @@
                     payload.snmp_v3_priv = document.getElementById('wlcImportV3Priv').value;
                 }
                 if (!payload.wlc_ip) { showWlcError('Please enter the WLC IP address.'); return; }
-                if (version === 'v2c' && !payload.snmp_community.trim()) { showWlcError('Please enter the SNMP community string.'); return; }
-                if (version === 'v3' && !payload.snmp_v3_user) { showWlcError('Please enter the SNMP v3 username.'); return; }
+                // Blank credentials are allowed: the backend reuses the saved SNMP
+                // settings when this WLC is already in the device list.
                 if (wlcErrorEl) wlcErrorEl.classList.add('d-none');
                 const seq = ++_wlcImportFetchSeq;
                 fetchBtn.disabled = true;

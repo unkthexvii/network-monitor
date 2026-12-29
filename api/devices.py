@@ -563,6 +563,12 @@ class WlcSnmpRequest(BaseModel):
             raise ValueError("snmp_version must be v2c or v3")
         return v
 
+    @field_validator("snmp_community", "snmp_v3_user")
+    @classmethod
+    def strip_credential_text(cls, v: Optional[str]) -> Optional[str]:
+        # Copy/pasted communities and usernames often carry stray whitespace.
+        return v.strip() if isinstance(v, str) else v
+
 
 class WlcApPreviewRequest(WlcSnmpRequest):
     pass
@@ -597,13 +603,62 @@ class WlcApImportRequest(WlcSnmpRequest):
 def _check_wlc_snmp_credentials(req: WlcSnmpRequest) -> None:
     """Validate that the submitted SNMP credentials are usable (never logged)."""
     if req.snmp_version == "v2c":
-        if not req.snmp_community or not req.snmp_community.strip():
+        if not req.snmp_community:
             raise HTTPException(status_code=400, detail="Community string is required for SNMP v2c")
     elif req.snmp_version == "v3":
-        if not req.snmp_v3_user or not req.snmp_v3_user.strip():
+        if not req.snmp_v3_user:
             raise HTTPException(status_code=400, detail="SNMP v3 username is required")
     else:
         raise HTTPException(status_code=400, detail="SNMP version must be v2c or v3")
+
+
+def _saved_wlc_snmp_credentials(device: Optional[Device]) -> Optional[dict]:
+    """Return stored SNMP settings for a monitored device when complete."""
+    if device is None:
+        return None
+    if device.snmp_version == "v2c" and device.snmp_community:
+        return {
+            "snmp_version": "v2c",
+            "community": device.snmp_community,
+            "v3_user": None,
+            "v3_auth": None,
+            "v3_priv": None,
+            "from_saved": True,
+        }
+    if device.snmp_version == "v3" and device.snmp_v3_user:
+        return {
+            "snmp_version": "v3",
+            "community": None,
+            "v3_user": device.snmp_v3_user,
+            "v3_auth": device.snmp_v3_auth,
+            "v3_priv": device.snmp_v3_priv,
+            "from_saved": True,
+        }
+    return None
+
+
+async def _resolve_wlc_snmp_credentials(req: WlcSnmpRequest, session: AsyncSession) -> dict:
+    """Resolve SNMP settings for a WLC preview/import request.
+
+    Blank credentials reuse the stored SNMP settings of the device already
+    monitored at that IP (same settings as the device-list SNMP refresh).
+    Otherwise the submitted credentials are validated and used.
+    """
+    submitted = req.snmp_v3_user if req.snmp_version == "v3" else req.snmp_community
+    if not submitted:
+        result = await session.execute(select(Device).where(Device.ip_address == req.wlc_ip))
+        saved = _saved_wlc_snmp_credentials(result.scalars().first())
+        if saved is not None:
+            return saved
+    _check_wlc_snmp_credentials(req)
+    return {
+        "snmp_version": req.snmp_version,
+        "community": req.snmp_community if req.snmp_version == "v2c" else None,
+        "v3_user": req.snmp_v3_user if req.snmp_version == "v3" else None,
+        "v3_auth": req.snmp_v3_auth if req.snmp_version == "v3" else None,
+        "v3_priv": req.snmp_v3_priv if req.snmp_version == "v3" else None,
+        "from_saved": False,
+    }
 
 
 @router.post("/api/devices/wlc/aps")
@@ -611,19 +666,26 @@ async def preview_wlc_access_points(req: WlcApPreviewRequest, session: AsyncSess
     """Query a WLC via SNMP for its associated APs and current client counts."""
     from core.snmp_engine import WlcSnmpError, fetch_wlc_access_points, normalize_mac_address
 
-    _check_wlc_snmp_credentials(req)
+    creds = await _resolve_wlc_snmp_credentials(req, session)
     try:
         aps = await fetch_wlc_access_points(
             device_ip=req.wlc_ip,
-            snmp_version=req.snmp_version,
-            community=req.snmp_community,
-            v3_user=req.snmp_v3_user,
-            v3_auth=req.snmp_v3_auth,
-            v3_priv=req.snmp_v3_priv,
+            snmp_version=creds["snmp_version"],
+            community=creds["community"],
+            v3_user=creds["v3_user"],
+            v3_auth=creds["v3_auth"],
+            v3_priv=creds["v3_priv"],
         )
     except WlcSnmpError as e:
         logger.warning(f"WLC AP preview failed for {req.wlc_ip}: {e}")
-        raise HTTPException(status_code=502, detail=str(e))
+        detail = str(e)
+        if not creds["from_saved"]:
+            existing = (await session.execute(
+                select(Device).where(Device.ip_address == req.wlc_ip)
+            )).scalars().first()
+            if _saved_wlc_snmp_credentials(existing) is not None:
+                detail += " — or leave the SNMP credentials blank to reuse the saved settings for this monitored device"
+        raise HTTPException(status_code=502, detail=detail)
     except Exception as e:
         logger.warning(f"WLC AP preview error for {req.wlc_ip}: {e}")
         raise HTTPException(status_code=502, detail="WLC AP preview failed — check IP, credentials and SNMP access")
@@ -651,7 +713,7 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
     """Create/update the WLC device and add selected APs linked to it in one transaction."""
     from core.snmp_engine import normalize_mac_address
 
-    _check_wlc_snmp_credentials(req)
+    creds = await _resolve_wlc_snmp_credentials(req, session)
     if not req.aps:
         raise HTTPException(status_code=400, detail="Select at least one access point to import")
     if len(req.aps) > MAX_WLC_AP_IMPORT:
@@ -701,11 +763,11 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
             location=location,
             rack=rack,
             check_interval=get_default_check_interval(WLC_DEVICE_TYPE),
-            snmp_version=req.snmp_version,
-            snmp_community=req.snmp_community if req.snmp_version == "v2c" else None,
-            snmp_v3_user=req.snmp_v3_user if req.snmp_version == "v3" else None,
-            snmp_v3_auth=req.snmp_v3_auth if req.snmp_version == "v3" else None,
-            snmp_v3_priv=req.snmp_v3_priv if req.snmp_version == "v3" else None,
+            snmp_version=creds["snmp_version"],
+            snmp_community=creds["community"],
+            snmp_v3_user=creds["v3_user"],
+            snmp_v3_auth=creds["v3_auth"],
+            snmp_v3_priv=creds["v3_priv"],
         )
         session.add(wlc)
         await session.flush()
@@ -713,16 +775,17 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
         wlc_created = True
     else:
         wlc.device_type = WLC_DEVICE_TYPE
-        wlc.snmp_version = req.snmp_version
-        if req.snmp_version == "v2c":
-            wlc.snmp_community = req.snmp_community
-        else:
-            if req.snmp_v3_user:
-                wlc.snmp_v3_user = req.snmp_v3_user
-            if req.snmp_v3_auth:
-                wlc.snmp_v3_auth = req.snmp_v3_auth
-            if req.snmp_v3_priv:
-                wlc.snmp_v3_priv = req.snmp_v3_priv
+        if not creds["from_saved"]:
+            wlc.snmp_version = creds["snmp_version"]
+            if creds["snmp_version"] == "v2c":
+                wlc.snmp_community = creds["community"]
+            else:
+                if creds["v3_user"]:
+                    wlc.snmp_v3_user = creds["v3_user"]
+                if creds["v3_auth"]:
+                    wlc.snmp_v3_auth = creds["v3_auth"]
+                if creds["v3_priv"]:
+                    wlc.snmp_v3_priv = creds["v3_priv"]
         await session.flush()
     existing_ips.add(wlc.ip_address)
 
