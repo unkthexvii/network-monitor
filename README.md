@@ -95,7 +95,7 @@ Supported controllers: Cisco AireOS (including 4400 series), Cisco Catalyst 9800
 
 Each imported AP shows a **Wireless Clients** block in its detail panel with the last known client count and fetch time, plus the linked controller's name and IP. Click **Refresh** there to query the linked controller on demand — nothing is polled in the background. If the controller does not report a count for that AP, the count is shown as `—` (never a fake `0`).
 
-A wireless controller's detail panel lists its **Imported Access Points** (name, IP/MAC, status, last known client count). Click any row to open that AP's detail. Only APs imported from the controller are linked; already-monitored APs skipped during import stay unlinked.
+A wireless controller's detail panel lists its **Imported Access Points** (name, IP/MAC, status, last known client count). Click any row to open that AP's detail; a **Back to <controller>** button at the top of the panel returns to the WLC. The drill-down history clears when the panel is closed. Only APs imported from the controller are linked; already-monitored APs skipped during import stay unlinked.
 
 ---
 

@@ -1618,7 +1618,7 @@
                     const clients = snmpHasValue(ap.client_count) ? snmpFormatCount(ap.client_count) + ' clients' : '';
                     const border = idx === aps.length - 1 ? 'none' : '1px solid #1f1f1f';
                     const sub = [ap.ip_address, ap.ap_mac].filter(Boolean).join(' \u00b7 ');
-                    return `<div class="d-flex justify-content-between align-items-center gap-2 py-2 px-1" data-action="open-device" data-device="${escapeHtml(enc)}" title="Open AP details" style="cursor: pointer; border-bottom: ${border};">
+                    return `<div class="d-flex justify-content-between align-items-center gap-2 py-2 px-1" data-action="open-device" data-device="${escapeHtml(enc)}" data-detail-push="1" title="Open AP details" style="cursor: pointer; border-bottom: ${border};">
                         <div style="min-width: 0;">
                             <div class="text-white text-truncate">${escapeHtml(ap.name || ap.ip_address || 'Access Point')}</div>
                             <div class="text-secondary text-truncate" style="font-size: 0.7rem; font-family: monospace;">${escapeHtml(sub)}</div>
@@ -1640,8 +1640,19 @@
     // =========================================================
     // Device Details Panel
     // =========================================================
-    window.openDeviceDetails = function(encodedDev) {
-        const dev = JSON.parse(decodeURIComponent(encodedDev));
+    const _detailHistory = [];
+
+    function showDeviceDetails(dev, pushCurrent) {
+        if (pushCurrent && window.currentOpenDevice && window.currentOpenDevice.id !== dev.id) {
+            _detailHistory.push(window.currentOpenDevice);
+        }
+        const backBar = document.getElementById('detailBackBar');
+        const backLabel = document.getElementById('detailBackLabel');
+        const prevDevice = _detailHistory[_detailHistory.length - 1];
+        if (backBar) backBar.classList.toggle('d-none', !prevDevice);
+        if (backLabel && prevDevice) {
+            backLabel.innerText = 'Back to ' + (prevDevice.name || prevDevice.ip_address || 'previous device');
+        }
         window.currentOpenDevice = dev;
         let displayStatus = !dev.enabled ? 'PAUSED' : dev.status;
         const colorClass = displayStatus === 'ONLINE' ? 'success' : (displayStatus === 'OFFLINE' ? 'danger' : (displayStatus === 'PAUSED' ? 'warning' : 'secondary'));
@@ -1695,7 +1706,17 @@
         const detailBody = detailPanel ? detailPanel.querySelector('.offcanvas-body') : null;
         if (detailBody) detailBody.scrollTop = 0;
         bootstrap.Offcanvas.getOrCreateInstance(detailPanel).show();
+    }
+
+    window.openDeviceDetails = function(encodedDev, pushCurrent) {
+        showDeviceDetails(JSON.parse(decodeURIComponent(encodedDev)), !!pushCurrent);
     };
+
+    function detailGoBack() {
+        const prevDevice = _detailHistory.pop();
+        if (!prevDevice) return;
+        showDeviceDetails(prevDevice, false);
+    }
 
     // Fetch vitals helper
     window.fetchVitals = function(deviceId, timeframe) {
@@ -2110,7 +2131,13 @@
                     if (window.pageUpdaters[updater]) window.pageUpdaters[updater]();
                     break;
                 case 'open-device':
-                    window.openDeviceDetails(target.getAttribute('data-device'));
+                    window.openDeviceDetails(
+                        target.getAttribute('data-device'),
+                        target.getAttribute('data-detail-push') === '1'
+                    );
+                    break;
+                case 'detail-back':
+                    detailGoBack();
                     break;
                 case 'delete-device':
                     window.deleteDevice(target.getAttribute('data-id'));
@@ -2716,6 +2743,16 @@
                     updateWlcImportSelectionUI();
                     showErrorToast((e && e.message) || 'Failed to import access points');
                 });
+            });
+        }
+
+        // Reset device-detail drill-down history when the panel closes
+        const detailPanelEl = document.getElementById('deviceDetailPanel');
+        if (detailPanelEl) {
+            detailPanelEl.addEventListener('hidden.bs.offcanvas', () => {
+                _detailHistory.length = 0;
+                const backBar = document.getElementById('detailBackBar');
+                if (backBar) backBar.classList.add('d-none');
             });
         }
 
