@@ -638,13 +638,14 @@
     window.topologyEdgesMap = {}; // tab_id -> edges
     window.allDevices = [];
 
-    function loadAvailableDevices() {
+    function loadAvailableDevices(force = false) {
         return fetch('/api/devices/names', {credentials: 'include'}).then(r => r.json()).then(devices => {
-            // Quick comparison: same length and same last device id avoids full JSON.stringify
+            // Skip work only when every device's displayed fields are unchanged.
             const prev = window.allDevices;
-            if (prev && prev.length === devices.length &&
-                prev.length > 0 && devices.length > 0 &&
-                prev[prev.length - 1].id === devices[devices.length - 1].id) {
+            const unchanged = prev && devices && prev.length === devices.length &&
+                devices.every((d, i) => prev[i].id === d.id && prev[i].name === d.name &&
+                    prev[i].ip_address === d.ip_address && prev[i].device_type === d.device_type);
+            if (!force && unchanged) {
                 return;
             }
             window.allDevices = devices;
@@ -977,7 +978,28 @@
         const searchEl = document.getElementById('devicesPageSearchInput');
         const statusEl = document.getElementById('devicesFilterStatus');
         const subnetEl = document.getElementById('devicesFilterSubnet');
-        
+        const typeEl = document.getElementById('devicesFilterType');
+
+        // Update type combo box based on all cached devices
+        if (typeEl && window.allDevices) {
+            const types = new Set();
+            window.allDevices.forEach(d => {
+                if (d.device_type) types.add(d.device_type);
+            });
+            const availableTypes = Array.from(types).sort((a, b) => a.localeCompare(b));
+            const currentStr = JSON.stringify(availableTypes);
+            if (typeEl.dataset.types !== currentStr) {
+                const currentVal = typeEl.value;
+                let opts = `<option value="all" style="background: #1a1a1a; color: #fff;">All Types</option>`;
+                availableTypes.forEach(t => {
+                    opts += `<option value="${escapeHtml(t)}" style="background: #1a1a1a; color: #fff;">${escapeHtml(t)}</option>`;
+                });
+                typeEl.innerHTML = opts;
+                typeEl.value = availableTypes.includes(currentVal) ? currentVal : 'all';
+                typeEl.dataset.types = currentStr;
+            }
+        }
+
         // Update subnet combo box based on all cached devices
         if (subnetEl && window.allDevices) {
             const subnets = new Set();
@@ -1007,6 +1029,7 @@
         if (searchEl && searchEl.value) params.append('search', searchEl.value);
         if (statusEl && statusEl.value !== 'all') params.append('status', statusEl.value);
         if (subnetEl && subnetEl.value !== 'all') params.append('subnet', subnetEl.value);
+        if (typeEl && typeEl.value !== 'all') params.append('device_type', typeEl.value);
         
         if (params.toString()) {
             url += '?' + params.toString();
@@ -1862,6 +1885,7 @@
     // Import APs from WLC modal helpers
     // =========================================================
     let _wlcImportAps = [];
+    let _wlcImportDevices = [];
     let _wlcImportPayload = null;
     let _wlcImportBusy = false;
     let _wlcImportFetchSeq = 0;
@@ -1872,6 +1896,62 @@
         const v3 = document.getElementById('wlcImportV3Fields');
         if (v2) v2.classList.toggle('d-none', v !== 'v2c');
         if (v3) v3.classList.toggle('d-none', v !== 'v3');
+    }
+
+    function getSelectedWlcImportDevice() {
+        const sel = document.getElementById('wlcImportDeviceSelect');
+        if (!sel || !sel.value || sel.value === '__manual__') return null;
+        return _wlcImportDevices.find(d => ('id:' + d.id) === sel.value) || null;
+    }
+
+    function applyWlcImportDeviceSelection() {
+        const ipEl = document.getElementById('wlcImportIp');
+        const nameEl = document.getElementById('wlcImportName');
+        const snmpSection = document.getElementById('wlcImportSnmpSection');
+        const hintEl = document.getElementById('wlcImportHintText');
+        const dev = getSelectedWlcImportDevice();
+        const manual = !dev;
+        if (snmpSection) snmpSection.classList.toggle('d-none', !manual);
+        if (hintEl) {
+            hintEl.textContent = manual
+                ? 'Already monitored? Leave the SNMP credentials blank to use the saved settings for that WLC.'
+                : 'Using the saved SNMP settings for this WLC (same as the SNMP Details refresh).';
+        }
+        if (manual) {
+            if (ipEl) { ipEl.readOnly = false; ipEl.value = ''; ipEl.placeholder = 'e.g. 192.168.1.10'; }
+            if (nameEl) { nameEl.readOnly = false; nameEl.value = ''; nameEl.placeholder = 'e.g. HQ-WLC'; }
+            syncWlcImportSnmpFields();
+        } else {
+            if (ipEl) { ipEl.value = dev.ip_address || ''; ipEl.readOnly = true; }
+            if (nameEl) { nameEl.value = dev.name || ''; nameEl.readOnly = true; }
+        }
+    }
+
+    function populateWlcImportDeviceSelect() {
+        const sel = document.getElementById('wlcImportDeviceSelect');
+        if (!sel) return;
+        const prevVal = sel.value;
+        const wlcs = (window.allDevices || [])
+            .filter(d => d && d.device_type === 'Wireless Controller (WLC)' && d.ip_address)
+            .slice()
+            .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        _wlcImportDevices = wlcs;
+        let html = '';
+        wlcs.forEach(d => {
+            const label = `${d.name || d.ip_address} (${d.ip_address})`;
+            html += `<option value="id:${d.id}" style="background: #1a1a1a;">${escapeHtml(label)}</option>`;
+        });
+        html += '<option value="__manual__" style="background: #1a1a1a;">Other / new WLC (enter IP manually)</option>';
+        sel.innerHTML = html;
+        const prevStillValid = prevVal && Array.from(sel.options).some(o => o.value === prevVal);
+        if (prevStillValid) {
+            sel.value = prevVal;
+            // Preserve in-progress manual entry across a background list refresh.
+            if (prevVal !== '__manual__') applyWlcImportDeviceSelection();
+        } else {
+            sel.value = wlcs.length ? ('id:' + wlcs[0].id) : '__manual__';
+            applyWlcImportDeviceSelection();
+        }
     }
 
     function updateWlcImportSelectionUI() {
@@ -2107,11 +2187,14 @@
             });
         });
 
-        // Device filters
-        const statusFilter = document.getElementById('devicesFilterStatus');
-        if (statusFilter) statusFilter.addEventListener('change', () => pageUpdaters.devices());
-        const subnetFilter = document.getElementById('devicesFilterSubnet');
-        if (subnetFilter) subnetFilter.addEventListener('change', () => pageUpdaters.devices());
+        // Device filters (reset to page 1 whenever a filter changes)
+        ['devicesFilterStatus', 'devicesFilterSubnet', 'devicesFilterType'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('change', () => {
+                window.paginationState.devices = 1;
+                pageUpdaters.devices();
+            });
+        });
 
         // Devices search: plain live table filter (no dropdown list)
         const dSearch = document.getElementById('devicesPageSearchInput');
@@ -2395,9 +2478,21 @@
 
             document.getElementById('wlcImportSnmpVersion').addEventListener('change', syncWlcImportSnmpFields);
 
+            const wlcDeviceSelect = document.getElementById('wlcImportDeviceSelect');
+            if (wlcDeviceSelect) {
+                wlcDeviceSelect.addEventListener('change', () => {
+                    clearWlcSecrets();
+                    applyWlcImportDeviceSelection();
+                    if (wlcErrorEl) wlcErrorEl.classList.add('d-none');
+                    const ipEl = document.getElementById('wlcImportIp');
+                    if (ipEl && !ipEl.readOnly) ipEl.focus();
+                });
+            }
+
             importWlcModal.addEventListener('show.bs.modal', () => {
                 _wlcImportFetchSeq++;
                 _wlcImportAps = [];
+                _wlcImportDevices = [];
                 _wlcImportPayload = null;
                 _wlcImportBusy = false;
                 ['wlcImportIp', 'wlcImportName', 'wlcImportCommunity', 'wlcImportV3User',
@@ -2406,8 +2501,11 @@
                     const el = document.getElementById(id);
                     if (el) el.value = '';
                 });
+                if (wlcDeviceSelect) wlcDeviceSelect.innerHTML = '';
                 document.getElementById('wlcImportSnmpVersion').value = 'v2c';
                 syncWlcImportSnmpFields();
+                populateWlcImportDeviceSelect();
+                loadAvailableDevices(true).then(populateWlcImportDeviceSelect).catch(() => {});
                 if (wlcErrorEl) wlcErrorEl.classList.add('d-none');
                 document.getElementById('wlcImportStep1').classList.remove('d-none');
                 document.getElementById('wlcImportStep2').classList.add('d-none');
@@ -2417,8 +2515,10 @@
                 const importBtn = document.getElementById('btnWlcImportAps');
                 if (importBtn) { importBtn.disabled = true; importBtn.innerHTML = 'Import Selected APs'; }
                 setTimeout(() => {
+                    if (!importWlcModal.classList.contains('show')) return;
                     const ipEl = document.getElementById('wlcImportIp');
-                    if (ipEl && importWlcModal.classList.contains('show')) ipEl.focus();
+                    if (ipEl && !ipEl.readOnly) ipEl.focus();
+                    else if (wlcDeviceSelect) wlcDeviceSelect.focus();
                 }, 300);
             });
 
@@ -2426,27 +2526,36 @@
             importWlcModal.addEventListener('hide.bs.modal', () => {
                 _wlcImportFetchSeq++;
                 _wlcImportAps = [];
+                _wlcImportDevices = [];
                 _wlcImportPayload = null;
                 _wlcImportBusy = false;
+                if (wlcDeviceSelect) wlcDeviceSelect.innerHTML = '';
                 clearWlcSecrets();
             });
 
             document.getElementById('btnWlcFetchAps').addEventListener('click', () => {
                 const fetchBtn = document.getElementById('btnWlcFetchAps');
                 if (fetchBtn.disabled) return;
-                const version = document.getElementById('wlcImportSnmpVersion').value;
-                const payload = {
-                    wlc_ip: document.getElementById('wlcImportIp').value.trim(),
-                    snmp_version: version
-                };
-                if (version === 'v2c') {
-                    payload.snmp_community = document.getElementById('wlcImportCommunity').value;
+                const selectedWlc = getSelectedWlcImportDevice();
+                let payload;
+                if (selectedWlc) {
+                    // Blank credentials tell the backend to reuse this WLC's saved SNMP settings.
+                    payload = { wlc_ip: selectedWlc.ip_address, snmp_version: 'v2c', snmp_community: '' };
                 } else {
-                    payload.snmp_v3_user = document.getElementById('wlcImportV3User').value.trim();
-                    payload.snmp_v3_auth = document.getElementById('wlcImportV3Auth').value;
-                    payload.snmp_v3_priv = document.getElementById('wlcImportV3Priv').value;
+                    const version = document.getElementById('wlcImportSnmpVersion').value;
+                    payload = {
+                        wlc_ip: document.getElementById('wlcImportIp').value.trim(),
+                        snmp_version: version
+                    };
+                    if (version === 'v2c') {
+                        payload.snmp_community = document.getElementById('wlcImportCommunity').value;
+                    } else {
+                        payload.snmp_v3_user = document.getElementById('wlcImportV3User').value.trim();
+                        payload.snmp_v3_auth = document.getElementById('wlcImportV3Auth').value;
+                        payload.snmp_v3_priv = document.getElementById('wlcImportV3Priv').value;
+                    }
+                    if (!payload.wlc_ip) { showWlcError('Please enter the WLC IP address.'); return; }
                 }
-                if (!payload.wlc_ip) { showWlcError('Please enter the WLC IP address.'); return; }
                 // Blank credentials are allowed: the backend reuses the saved SNMP
                 // settings when this WLC is already in the device list.
                 if (wlcErrorEl) wlcErrorEl.classList.add('d-none');
@@ -2544,9 +2653,10 @@
         // Listen for back/forward navigation
         window.addEventListener('popstate', handleRoute);
 
-        // Initial route
-        loadAvailableDevices();
-        handleRoute();
+        // Initial route (load device names first so type/subnet filters populate)
+        loadAvailableDevices().catch(() => {}).then(() => {
+            handleRoute();
+        });
     }
 
     // =========================================================

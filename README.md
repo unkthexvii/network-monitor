@@ -86,7 +86,7 @@ SNMP is fetched on demand: open the device's detail panel and click **Refresh** 
 
 ### 4. Import APs from WLC (Optional)
 1. Go to **Device Management** → **Import APs from WLC**
-2. Enter the wireless controller's IP address and SNMP credentials (v2c community or v3 user/auth/priv). If the WLC is already in the device list with working SNMP settings, leave the credentials blank to reuse them
+2. Select a monitored wireless controller from the list (its saved SNMP settings are reused automatically), or choose **Other / new WLC** and enter its IP address and SNMP credentials (v2c community or v3 user/auth/priv)
 3. Click **Fetch Access Points** — the controller's associated APs are listed with their current client count
 4. Tick the APs to import (already-monitored APs are disabled), optionally set a shared Site/Location/Rack
 5. Click **Import Selected APs**

@@ -195,18 +195,21 @@
                 <div class="row g-3">
                     <div class="col-12">
                         <div class="widget-card d-flex flex-column w-100">
-                            <div class="card-header d-flex justify-content-between align-items-center">
-                                <div class="d-flex gap-3 text-secondary">
+                            <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                                <div class="d-flex flex-wrap gap-2 text-secondary">
                                     <div class="input-group input-group-sm" style="width: 250px;">
                                         <input type="text" class="form-control bg-transparent text-white border-secondary shadow-none" id="devicesPageSearchInput" placeholder="Search Devices" style="border-color: #333 !important;" autocomplete="off">
                                         <button class="btn btn-outline-secondary" style="border-color: #333 !important; color: #888;" type="button" data-clear-search="devicesPageSearchInput" title="Clear Search">
                                             <i class="bi bi-x"></i>
                                         </button>
                                     </div>
-                                    <select id="devicesFilterSubnet" class="form-select form-select-sm bg-transparent text-white shadow-none" style="width: 180px; border-color: #333 !important;">
+                                    <select id="devicesFilterType" class="form-select form-select-sm bg-transparent text-white shadow-none" style="width: 200px; border-color: #333 !important;" aria-label="Filter by device type">
+                                        <option value="all" style="background: #1a1a1a; color: #fff;">All Types</option>
+                                    </select>
+                                    <select id="devicesFilterSubnet" class="form-select form-select-sm bg-transparent text-white shadow-none" style="width: 170px; border-color: #333 !important;" aria-label="Filter by subnet">
                                         <option value="all" style="background: #1a1a1a; color: #fff;">All Subnets</option>
                                     </select>
-                                    <select id="devicesFilterStatus" class="form-select form-select-sm bg-transparent text-white shadow-none" style="width: 130px; border-color: #333 !important;">
+                                    <select id="devicesFilterStatus" class="form-select form-select-sm bg-transparent text-white shadow-none" style="width: 130px; border-color: #333 !important;" aria-label="Filter by status">
                                         <option value="all" style="background: #1a1a1a; color: #fff;">All Status</option>
                                         <option value="online" style="background: #1a1a1a; color: #fff;">Online</option>
                                         <option value="offline" style="background: #1a1a1a; color: #fff;">Offline</option>
@@ -697,46 +700,54 @@
                 </div>
                 <div class="modal-body p-4" style="min-height: 250px;">
                     <div id="wlcImportStep1">
-                        <p class="text-secondary mb-3" style="font-size: 0.85rem;">Enter the wireless controller's SNMP details to list its associated access points. Imported APs are monitored by ping, and their wireless client counts can be fetched on demand from the controller.</p>
+                        <p class="text-secondary mb-3" style="font-size: 0.85rem;">Select a monitored wireless controller to reuse its saved SNMP settings, or choose another/new WLC and enter its details. Imported APs are monitored by ping, and their wireless client counts can be fetched on demand from the controller.</p>
                         <div class="row g-3 mb-3">
+                            <div class="col-12">
+                                <label class="form-label text-secondary small mb-1" for="wlcImportDeviceSelect">Wireless Controller</label>
+                                <select class="form-select bg-transparent text-white shadow-none" id="wlcImportDeviceSelect" style="border-color: #333 !important;">
+                                    <option value="__manual__" style="background: #1a1a1a;">Other / new WLC (enter IP manually)</option>
+                                </select>
+                            </div>
                             <div class="col-12 col-md-6">
-                                <label class="form-label text-secondary small mb-1">WLC IP Address</label>
+                                <label class="form-label text-secondary small mb-1" for="wlcImportIp">WLC IP Address</label>
                                 <input type="text" class="form-control bg-transparent text-white shadow-none" id="wlcImportIp" placeholder="e.g. 192.168.1.10" autocomplete="off" style="border-color: #333 !important;">
                             </div>
                             <div class="col-12 col-md-6">
-                                <label class="form-label text-secondary small mb-1">WLC Name (optional)</label>
+                                <label class="form-label text-secondary small mb-1" for="wlcImportName">WLC Name (optional)</label>
                                 <input type="text" class="form-control bg-transparent text-white shadow-none" id="wlcImportName" placeholder="e.g. HQ-WLC" autocomplete="off" style="border-color: #333 !important;">
                             </div>
+                        </div>
+                        <div class="row g-3 mb-3" id="wlcImportSnmpSection">
                             <div class="col-12 col-md-6">
-                                <label class="form-label text-secondary small mb-1">SNMP Version</label>
+                                <label class="form-label text-secondary small mb-1" for="wlcImportSnmpVersion">SNMP Version</label>
                                 <select class="form-select bg-transparent text-white shadow-none" id="wlcImportSnmpVersion" style="border-color: #333 !important;">
                                     <option value="v2c" style="background: #1a1a1a;">v2c</option>
                                     <option value="v3" style="background: #1a1a1a;">v3</option>
                                 </select>
                             </div>
                             <div class="col-12 col-md-6" id="wlcImportV2Fields">
-                                <label class="form-label text-secondary small mb-1">Community String</label>
+                                <label class="form-label text-secondary small mb-1" for="wlcImportCommunity">Community String</label>
                                 <input type="password" class="form-control bg-transparent text-white shadow-none" id="wlcImportCommunity" placeholder="public" autocomplete="off" style="border-color: #333 !important;">
                             </div>
                             <div class="col-12 d-none" id="wlcImportV3Fields">
                                 <div class="row g-3">
                                     <div class="col-12 col-md-4">
-                                        <label class="form-label text-secondary small mb-1">Username</label>
+                                        <label class="form-label text-secondary small mb-1" for="wlcImportV3User">Username</label>
                                         <input type="text" class="form-control bg-transparent text-white shadow-none" id="wlcImportV3User" autocomplete="off" style="border-color: #333 !important;">
                                     </div>
                                     <div class="col-12 col-md-4">
-                                        <label class="form-label text-secondary small mb-1">Auth Password</label>
+                                        <label class="form-label text-secondary small mb-1" for="wlcImportV3Auth">Auth Password</label>
                                         <input type="password" class="form-control bg-transparent text-white shadow-none" id="wlcImportV3Auth" autocomplete="off" style="border-color: #333 !important;">
                                     </div>
                                     <div class="col-12 col-md-4">
-                                        <label class="form-label text-secondary small mb-1">Priv Password</label>
+                                        <label class="form-label text-secondary small mb-1" for="wlcImportV3Priv">Priv Password</label>
                                         <input type="password" class="form-control bg-transparent text-white shadow-none" id="wlcImportV3Priv" autocomplete="off" style="border-color: #333 !important;">
                                     </div>
                                 </div>
                             </div>
                         </div>
                         <div class="text-secondary mb-3" style="font-size: 0.75rem;">
-                            <i class="bi bi-info-circle me-1"></i>Already monitored? Leave the SNMP credentials blank to use the saved settings for that WLC.
+                            <i class="bi bi-info-circle me-1"></i><span id="wlcImportHintText">Already monitored? Leave the SNMP credentials blank to use the saved settings for that WLC.</span>
                         </div>
                         <div id="wlcImportError" class="text-danger small d-none mb-3"></div>
                         <button class="btn btn-primary w-100 py-2 fw-bold" id="btnWlcFetchAps" style="border-radius: 8px;">Fetch Access Points</button>

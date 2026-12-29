@@ -208,10 +208,11 @@ async def read_devices_paginated(
     status: Optional[str] = None,
     search: Optional[str] = None,
     subnet: Optional[str] = None,
+    device_type: Optional[str] = None,
     session: AsyncSession = Depends(get_db)
 ):
     """
-    Returns devices using server-side pagination, with optional status/search filters.
+    Returns devices using server-side pagination, with optional status/search/subnet/device_type filters.
     """
     stmt = select(Device, DeviceStatus).outerjoin(
         DeviceStatus, Device.id == DeviceStatus.device_id
@@ -229,7 +230,10 @@ async def read_devices_paginated(
                 
     if search:
         stmt = stmt.where(Device.name.like(f"%{search}%") | Device.ip_address.like(f"%{search}%"))
-        
+
+    if device_type and device_type != 'all':
+        stmt = stmt.where(Device.device_type == device_type)
+
     if subnet and subnet != 'all':
         try:
             network = ipaddress.ip_network(subnet, strict=False)
