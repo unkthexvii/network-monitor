@@ -149,7 +149,9 @@
         const a = e.target.closest('a');
         if (a) {
             const href = a.getAttribute('href');
-            // Intercept internal routes
+            // Intercept internal SPA routes. /wall is a standalone page, so let the
+            // browser do a normal full-page navigation (same tab). Links with
+            // target="_blank" (or Ctrl/middle-click) still open a new tab.
             if (href && href.startsWith('/') && !href.startsWith('/api/') && href !== '/wall' && a.getAttribute('target') !== '_blank') {
                 e.preventDefault();
                 const page = href.replace(/^\//, '');

@@ -141,7 +141,7 @@ window.sse = null;                 // SSE manager instance
 
 ## 5. Wall Display (`static/wall.html` / `static/wall.js` / `static/wall.css`)
 
-A separate full-screen NOC wall display page (accessible at `/wall`). Features:
+A separate full-screen NOC wall display page (accessible at `/wall`), intentionally not part of the SPA. The sidebar TV icon opens it in the **same tab** via normal full-page navigation (`/wall` is excluded from SPA click interception); Ctrl/middle-click or opening `/wall` directly still allows a separate window for TV use. Navigating away closes the previous page's SSE connection, so only one `/api/stream` connection is held per open page/tab. Features:
 - **Hero counter:** Large number showing currently offline devices.
 - **Outage list:** Scrollable list of offline devices sorted by most recent downtime.
 - **Event rail:** Real-time scrolling event feed (capped at 50 items, 24h window).
