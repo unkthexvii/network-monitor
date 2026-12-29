@@ -145,8 +145,8 @@ A separate full-screen NOC wall display page (accessible at `/wall`), intentiona
 - **Hero counter:** Large number showing currently offline devices.
 - **Outage list:** Scrollable list of offline devices sorted by most recent downtime.
 - **Event rail:** Real-time scrolling event feed (capped at 50 items, 24h window).
-- **Auto-scroll:** Outage list auto-scrolls with pause-on-hover.
+- **Auto-scroll:** Outage list auto-scrolls with pause-on-hover. The scroll loop backs off to a 500ms timer when a container does not overflow (or the tab is hidden/paused), so an idle TV display is not redrawn at 60fps.
 - **Periodic refresh:** Fetches device list on page load via `GET /api/devices`. Starts fallback polling after 5 seconds (every 30s) that **stops once SSE connects**.
-- **SSE integration:** Uses `createSSEManager` from `sse.js` for real-time status changes and reconnects with exponential backoff.
-- **Status bar:** Online/Offline/Paused/Total counts.
+- **SSE integration:** Uses `createSSEManager` from `sse.js` for real-time status changes and reconnects with exponential backoff. Bursts of `status_change` events are coalesced (150ms) into one render, and `INITIALIZED` transitions map to `ONLINE`.
+- **Status bar:** Online/Offline/Paused/Total counts, computed locally from the device map (no `/api/dashboard/stats` request per event).
 - **Audio alerts:** Plays offline/online sounds on status transitions.

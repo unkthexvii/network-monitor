@@ -39,6 +39,21 @@ def _call_next_ok(called):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/", "/dashboard", "/wall", "/static/app.js", "/style.css", "/favicon.ico"])
+@pytest.mark.parametrize("readonly", [True, False])
+async def test_non_api_paths_bypass_auth_and_readonly(path, readonly):
+    called = []
+    readonly_mock = AsyncMock(return_value=readonly)
+
+    with patch.object(main, "get_readonly_from_db", new=readonly_mock):
+        response = await main.auth_guard(_make_request("GET", path), _call_next_ok(called))
+
+    assert response == "ok"
+    assert called == ["GET"]
+    readonly_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
 @pytest.mark.parametrize("readonly", [True, False])
 async def test_device_stats_public_in_readonly_and_unauthenticated(method, readonly):

@@ -243,10 +243,16 @@ async def add_security_headers(request, call_next):
 @app.middleware("http")
 async def add_no_cache_headers(request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/api/") or request.url.path.endswith((".html", ".js", ".css")):
+    path = request.url.path
+    content_type = response.headers.get("content-type", "")
+    if path.startswith("/api/") or content_type.startswith("text/html"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+    elif path.endswith((".js", ".css")):
+        # Let the browser revalidate static assets via ETag/Last-Modified so
+        # unchanged files return 304 instead of being re-downloaded on reload.
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 @app.middleware("http")
@@ -294,6 +300,11 @@ def _is_public_get_path(path: str) -> bool:
 
 @app.middleware("http")
 async def auth_guard(request, call_next):
+    # Static pages/assets are always served and never need auth or a readonly
+    # DB lookup; readonly and auth checks only gate API endpoints.
+    if not request.url.path.startswith("/api/"):
+        return await call_next(request)
+
     # Always allow login/logout, readonly toggle, SSE stream, and auth check
     if request.url.path in ("/api/auth/login", "/api/auth/logout", "/api/auth/change-password", "/api/admin/readonly", "/api/diag/cleanup", "/api/diag/vacuum", "/api/diag/checkpoint"):
         return await call_next(request)

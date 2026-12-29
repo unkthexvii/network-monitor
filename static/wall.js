@@ -54,20 +54,33 @@ document.addEventListener("DOMContentLoaded", () => {
     clearInterval(clockInterval);
   });
 
+  // Derive status counts from the locally held device map (kept in sync by
+  // /api/devices and SSE status_change events) so no extra HTTP request is
+  // needed per status change. Mirrors /api/dashboard/stats semantics.
+  function computeStats() {
+    const stats = { total: devicesMap.size, online: 0, offline: 0, paused: 0 };
+    devicesMap.forEach((d) => {
+      if (d.enabled === false || d.enabled === 0) {
+        stats.paused++;
+      } else if (d.status === "ONLINE") {
+        stats.online++;
+      } else if (d.status === "OFFLINE") {
+        stats.offline++;
+      }
+    });
+    return stats;
+  }
+
   function updateStats() {
-    fetch('/api/dashboard/stats', {credentials: 'include'})
-      .then(r => r.json())
-      .then(stats => {
-        const elOffline = document.getElementById('wall-stat-offline');
-        const elOnline = document.getElementById('wall-stat-online');
-        const elPaused = document.getElementById('wall-stat-paused');
-        const elTotal = document.getElementById('wall-stat-total');
-        if (elOffline) elOffline.textContent = stats.offline || 0;
-        if (elOnline) elOnline.textContent = stats.online;
-        if (elPaused) elPaused.textContent = stats.paused || 0;
-        if (elTotal) elTotal.textContent = stats.total;
-      })
-      .catch(e => console.error("Stats fetch error", e));
+    const stats = computeStats();
+    const elOffline = document.getElementById('wall-stat-offline');
+    const elOnline = document.getElementById('wall-stat-online');
+    const elPaused = document.getElementById('wall-stat-paused');
+    const elTotal = document.getElementById('wall-stat-total');
+    if (elOffline) elOffline.textContent = stats.offline;
+    if (elOnline) elOnline.textContent = stats.online;
+    if (elPaused) elPaused.textContent = stats.paused;
+    if (elTotal) elTotal.textContent = stats.total;
   }
 
   function renderState() {
@@ -171,7 +184,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     railCount.textContent = eventList.length;
-    renderEvents();
   }
 
   function renderEvents() {
@@ -196,6 +208,19 @@ document.addEventListener("DOMContentLoaded", () => {
       railFeed.appendChild(el);
     });
     railFeed.scrollTop = savedScroll;
+  }
+
+  // Coalesce bursts of status_change events (e.g. several APs dropping at
+  // once) into a single DOM rebuild + stats update.
+  let _renderTimer = null;
+  function scheduleRender() {
+    if (_renderTimer) return;
+    _renderTimer = setTimeout(() => {
+      _renderTimer = null;
+      renderEvents();
+      renderState();
+      updateStats();
+    }, 150);
   }
 
   function onStatusChange(data) {
@@ -233,6 +258,9 @@ document.addEventListener("DOMContentLoaded", () => {
         dev.enabled = false;
     } else if (status === "RESUMED") {
         dev.enabled = true;
+    } else if (status === "INITIALIZED") {
+        // First successful check: stored status is ONLINE even though the alert type is INITIALIZED.
+        dev.status = "ONLINE";
     } else {
         const oldStatus = dev.status;
         dev.status = status;
@@ -245,8 +273,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
     
-    renderState();
-    updateStats();
+    scheduleRender();
   }
 
   // Init Devices
@@ -341,7 +368,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function startPolling() {
     if (_pollTimer) return;
     _pollTimer = setInterval(function() {
-      fetch('/api/devices')
+      fetch('/api/devices', {credentials: 'include'})
         .then(function(r) { return r.json(); })
         .then(function(data) {
           data.forEach(function(d) { devicesMap.set(d.id, d); });
@@ -422,16 +449,18 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function loop() {
+      // Only run at animation-frame rate while there is something to scroll;
+      // otherwise sleep on a timer so an idle TV display isn't redrawn at 60fps.
+      if (document.hidden || paused || el.scrollHeight <= el.clientHeight) {
+        ticking = false;
+        setTimeout(loop, 500);
+        return;
+      }
       if (!ticking) {
         ticking = true;
         requestAnimationFrame(scrollTick);
       }
-      if (!document.hidden && !paused) {
-        requestAnimationFrame(loop);
-      } else {
-        // Re-poll when tab becomes visible again
-        setTimeout(loop, 1000);
-      }
+      requestAnimationFrame(loop);
     }
 
     // Pause scrolling when tab is hidden

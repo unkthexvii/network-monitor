@@ -158,6 +158,8 @@ Compiles professional-grade network health summaries.
 - **`/api/readonly`** (`GET`): Returns the current readonly status and whether the client is authenticated. No authentication required.
 - **`/api/admin/readonly`** (`POST`): Toggles readonly mode. Requires authentication. When enabled, all mutating API requests (POST/PUT/DELETE) return HTTP 403.
 - **Public read endpoints:** `/api/readonly`, `/api/devices`, `/api/devices/paginated`, `/api/devices/names`, `/api/devices/subnets`, per-device ping stats (`GET /api/devices/{id}/stats`), WLC-linked AP lists (`GET /api/devices/{id}/aps`), `/api/dashboard/*`, `/api/alerts`, `/api/topology`, `/api/reports/ui_data`, diagnostics, `/api/logo`, and `/favicon.ico` are readable without authentication and stay readable while read-only mode is active. Non-public `/api/` endpoints require authentication (HTTP 401 when unlocked) and mutating endpoints — including SNMP refresh — return HTTP 403 while read-only.
+- **Static paths bypass the guard:** Requests outside `/api/` (pages and static assets) skip the readonly DB lookup and auth check entirely, so the UI and `/wall` stay loadable in read-only mode without extra per-asset database queries.
+- **Cache headers:** `/api/` responses and `text/html` documents are `no-store`; `.js`/`.css` assets use `Cache-Control: no-cache` so browsers revalidate them via ETag/Last-Modified (304 when unchanged).
 - Readonly mode can be set via the `MONITOR_READONLY` environment variable or via the API.
 
 ### Crash Handler
