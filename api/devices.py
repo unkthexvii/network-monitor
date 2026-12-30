@@ -67,8 +67,11 @@ def _device_to_dict(device: Device, status_rec: Optional[DeviceStatus]) -> dict:
         "wlc_device_id": device.wlc_device_id,
         "ap_mac": device.ap_mac,
         "ap_ethernet_mac": device.ap_ethernet_mac,
+        "ap_group": device.ap_group,
+        "ap_uptime": status_rec.ap_uptime if status_rec else None,
         "client_count_updated_at": status_rec.client_count_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.client_count_updated_at else None,
         "ap_cdp_data": _safe_json_loads(status_rec.ap_cdp_data) if status_rec else None,
+        "ap_clients_data": _safe_json_loads(status_rec.ap_clients_data) if status_rec else None,
         "status": status_rec.status if status_rec else "UNKNOWN",
         "latency_ms": status_rec.latency_ms if status_rec else 0,
         "packet_loss": status_rec.packet_loss if status_rec else 0,
@@ -588,6 +591,8 @@ class WlcApImportItem(BaseModel):
     model: Optional[str] = Field(default=None, max_length=128)
     serial_number: Optional[str] = Field(default=None, max_length=128)
     client_count: Optional[int] = Field(default=None, ge=0, le=1000000)
+    ap_group: Optional[str] = Field(default=None, max_length=128)
+    ap_uptime: Optional[str] = Field(default=None, max_length=64)
 
     @field_validator("ip_address")
     @classmethod
@@ -804,6 +809,7 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
             skipped += 1
             continue
         ethernet_mac = normalize_mac_address(item.ethernet_mac) if item.ethernet_mac else None
+        ap_group = (item.ap_group or "").strip() or None
         ap = Device(
             name=(item.name or "").strip() or mac,
             ip_address=ip,
@@ -818,12 +824,17 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
             wlc_device_id=wlc.id,
             ap_mac=mac,
             ap_ethernet_mac=ethernet_mac,
+            ap_group=ap_group,
         )
         session.add(ap)
         await session.flush()
         status = DeviceStatus(device_id=ap.id, status="UNKNOWN", fail_count=0)
         if item.client_count is not None:
             status.client_count = item.client_count
+            status.client_count_updated_at = now
+        ap_uptime = (item.ap_uptime or "").strip() or None
+        if ap_uptime:
+            status.ap_uptime = ap_uptime
             status.client_count_updated_at = now
         if item.serial_number and item.serial_number.strip():
             status.serial_number = item.serial_number.strip()
@@ -862,7 +873,7 @@ async def read_device_aps(device_id: int, session: AsyncSession = Depends(get_db
 
 @router.post("/api/devices/{device_id}/clients/refresh")
 async def refresh_device_clients(device_id: int, session: AsyncSession = Depends(get_db)):
-    """Fetch an imported AP's client count, Ethernet MAC and CDP neighbors on demand."""
+    """Fetch an imported AP's clients, group, uptime, Ethernet MAC and CDP neighbors on demand."""
     from core.snmp_engine import WlcSnmpError, fetch_wlc_ap_details, normalize_mac_address
 
     device = await get_device(session, device_id)
@@ -900,10 +911,18 @@ async def refresh_device_clients(device_id: int, session: AsyncSession = Depends
     ethernet_mac = normalize_mac_address(details.get("ethernet_mac")) if details.get("ethernet_mac") else None
     if ethernet_mac:
         device.ap_ethernet_mac = ethernet_mac
+    ap_group = (details.get("ap_group") or "").strip() or None
+    if ap_group:
+        device.ap_group = ap_group
+    ap_uptime = (details.get("ap_uptime") or "").strip() or None
     cdp_supported = bool(details.get("cdp_supported"))
     cdp_neighbors = details.get("cdp_neighbors") if cdp_supported else []
     if not isinstance(cdp_neighbors, list):
         cdp_neighbors = []
+    clients_supported = bool(details.get("clients_supported"))
+    clients = details.get("clients") if clients_supported else []
+    if not isinstance(clients, list):
+        clients = []
 
     status_result = await session.execute(
         select(DeviceStatus).where(DeviceStatus.device_id == device_id)
@@ -914,7 +933,9 @@ async def refresh_device_clients(device_id: int, session: AsyncSession = Depends
         session.add(status)
     status.client_count = details.get("client_count")
     status.client_count_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    status.ap_uptime = ap_uptime
     status.ap_cdp_data = json.dumps({"supported": cdp_supported, "neighbors": cdp_neighbors})
+    status.ap_clients_data = json.dumps({"supported": clients_supported, "clients": clients})
     await session.commit()
 
     return {

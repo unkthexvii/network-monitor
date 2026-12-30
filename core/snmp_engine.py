@@ -63,6 +63,12 @@ SNMP_OID_AIREOS_AP_SERIAL = "1.3.6.1.4.1.14179.2.2.1.1.17"
 SNMP_OID_AIREOS_AP_IP = "1.3.6.1.4.1.14179.2.2.1.1.19"
 SNMP_OID_AIREOS_AP_ETHERNET_MAC = "1.3.6.1.4.1.14179.2.2.1.1.33"
 SNMP_OID_AIREOS_AP_LOAD_CLIENTS = "1.3.6.1.4.1.14179.2.2.13.1.4"
+# bsnAPGroupVlanName (bsnAPEntry 30): AP group name; empty means no override.
+SNMP_OID_AIREOS_AP_GROUP = "1.3.6.1.4.1.14179.2.2.1.1.30"
+# AireOS has no AP uptime in AIRESPACE-WIRELESS-MIB, but some controllers
+# expose CISCO-LWAPP-AP-MIB cLApUpTime (indexed by the AP radio MAC); older
+# or unsupported agents simply return no rows for this column.
+SNMP_OID_AIREOS_AP_UPTIME = "1.3.6.1.4.1.9.9.513.1.1.1.1.6"
 # Cisco Catalyst 9800 (IOS-XE): CISCO-LWAPP-AP-MIB cLApTable (entry 9.9.513.1.1.1.1)
 # and cLApExtTable (entry 9.9.513.1.1.10.1). cLApTable is indexed by
 # cLApSysMacAddress (radio MAC); cLApIfMacAddress is the AP Ethernet MAC.
@@ -71,6 +77,27 @@ SNMP_OID_IOSXE_AP_IF_MAC = "1.3.6.1.4.1.9.9.513.1.1.1.1.2"
 SNMP_OID_IOSXE_AP_ACTIVE_CLIENTS = "1.3.6.1.4.1.9.9.513.1.1.1.1.72"
 SNMP_OID_IOSXE_AP_INET_TYPE = "1.3.6.1.4.1.9.9.513.1.1.10.1.3"
 SNMP_OID_IOSXE_AP_INET_ADDR = "1.3.6.1.4.1.9.9.513.1.1.10.1.4"
+# cLApUpTime (cLApEntry 6): TimeTicks since the AP rebooted. Absent on older
+# IOS-XE releases (graceful no-rows result).
+SNMP_OID_IOSXE_AP_UPTIME = "1.3.6.1.4.1.9.9.513.1.1.1.1.6"
+# cLApSiteTagName (cLApEntry 104): site tag name, the 9800 equivalent of an
+# AireOS AP group. Not exposed by older IOS-XE releases.
+SNMP_OID_IOSXE_AP_GROUP = "1.3.6.1.4.1.9.9.513.1.1.1.1.104"
+# Cisco AireOS mobile-station (client) table: AIRESPACE-WIRELESS-MIB
+# bsnMobileStationTable (1.3.6.1.4.1.14179.2.1.1.4), indexed by client MAC
+# (bsnMobileStationMacAddress). bsnMobileStationAPMacAddr names the radio MAC
+# of the AP the client is associated with.
+SNMP_OID_AIREOS_CLIENT_IP = "1.3.6.1.4.1.14179.2.1.1.4.1.2"
+SNMP_OID_AIREOS_CLIENT_USERNAME = "1.3.6.1.4.1.14179.2.1.1.4.1.3"
+SNMP_OID_AIREOS_CLIENT_AP_MAC = "1.3.6.1.4.1.14179.2.1.1.4.1.4"
+SNMP_OID_AIREOS_CLIENT_SSID = "1.3.6.1.4.1.14179.2.1.1.4.1.7"
+# Cisco Catalyst 9800 (IOS-XE): CISCO-LWAPP-DOT11-CLIENT-MIB cldcClientTable
+# (1.3.6.1.4.1.9.9.599.1.3.1), indexed by client MAC
+# (cldcClientMacAddress); cldcApMacAddress holds the AP radio MAC.
+SNMP_OID_IOSXE_CLIENT_AP_MAC = "1.3.6.1.4.1.9.9.599.1.3.1.1.8"
+SNMP_OID_IOSXE_CLIENT_IP = "1.3.6.1.4.1.9.9.599.1.3.1.1.10"
+SNMP_OID_IOSXE_CLIENT_USERNAME = "1.3.6.1.4.1.9.9.599.1.3.1.1.27"
+SNMP_OID_IOSXE_CLIENT_SSID = "1.3.6.1.4.1.9.9.599.1.3.1.1.28"
 # Cisco WLC AP CDP cache: CISCO-LWAPP-CDP-MIB clcCdpApCacheTable
 # (1.3.6.1.4.1.9.9.623.1.3.1.1), indexed by cLApSysMacAddress + device index.
 # Used on demand for AP detail; unsupported controllers/agents simply return
@@ -86,7 +113,9 @@ SNMP_OID_CDP_AP_CACHE_PLATFORM = "1.3.6.1.4.1.9.9.623.1.3.1.1.12"
 # wlsxWlanRadioTable (entry 5.2.1.5.1, index MAC + radio number).
 SNMP_OID_ARUBAOS_AP_IP = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.2"
 SNMP_OID_ARUBAOS_AP_NAME = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.3"
+SNMP_OID_ARUBAOS_AP_GROUP = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.4"
 SNMP_OID_ARUBAOS_AP_SERIAL = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.6"
+SNMP_OID_ARUBAOS_AP_UPTIME = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.12"
 SNMP_OID_ARUBAOS_AP_MODEL_NAME = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.13"
 SNMP_OID_ARUBAOS_AP_STATUS = "1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.19"
 SNMP_OID_ARUBAOS_AP_RADIO_CLIENTS = "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.7"
@@ -95,6 +124,7 @@ SNMP_OID_ARUBAOS_AP_RADIO_CLIENTS = "1.3.6.1.4.1.14823.2.2.1.5.2.1.5.1.7"
 SNMP_OID_ARUBA_IAP_AP_IP = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.3"
 SNMP_OID_ARUBA_IAP_AP_SERIAL = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.4"
 SNMP_OID_ARUBA_IAP_AP_MODEL_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.6"
+SNMP_OID_ARUBA_IAP_AP_UPTIME = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.9"
 SNMP_OID_ARUBA_IAP_AP_STATUS = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.11"
 SNMP_OID_ARUBA_IAP_RADIO_CLIENTS = "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.21"
 SNMP_OID_UPS_BATTERY_STATUS = "1.3.6.1.2.1.33.1.2.1.0"
@@ -381,8 +411,42 @@ def _text_or_none(value):
     return text or None
 
 
+def _format_ticks_uptime(value):
+    """Format an SNMP TimeTicks value (hundredths of a second) as Xd HH:MM:SS."""
+    ticks = _snmp_int_value(value)
+    if ticks is None or ticks < 0:
+        return None
+    seconds = ticks // 100
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    return f"{days}d {hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
 def _rows_to_map(rows):
     return {suffix: val for suffix, val in rows}
+
+
+def _text_values_by_mac(rows):
+    """Map normalized row-index MACs to non-empty text values in a column."""
+    result = {}
+    for suffix, val in rows:
+        mac = _mac_from_suffix(suffix)
+        text = _text_or_none(val)
+        if mac and text:
+            result[mac] = text
+    return result
+
+
+def _uptimes_by_mac(rows):
+    """Map normalized row-index MACs to formatted TimeTicks uptime strings."""
+    result = {}
+    for suffix, val in rows:
+        mac = _mac_from_suffix(suffix)
+        uptime = _format_ticks_uptime(val)
+        if mac and uptime:
+            result[mac] = uptime
+    return result
 
 
 def _sum_clients_by_mac(rows):
@@ -420,7 +484,7 @@ def _mac_values_by_mac(rows):
 
 
 def _make_ap_record(mac, name, ip_address, model, serial_number, client_count,
-                    ethernet_mac=None):
+                    ethernet_mac=None, ap_group=None, ap_uptime=None):
     return {
         "mac": mac,
         "ethernet_mac": ethernet_mac,
@@ -429,12 +493,14 @@ def _make_ap_record(mac, name, ip_address, model, serial_number, client_count,
         "model": (model or "").strip() or None,
         "serial_number": (serial_number or "").strip() or None,
         "client_count": client_count,
+        "ap_group": (ap_group or "").strip() or None,
+        "ap_uptime": ap_uptime,
     }
 
 
 def _build_ap_records(primary_rows, ip_map, model_map, serial_map, clients_by_mac,
                       status_map=None, status_check=None, ethernet_by_mac=None,
-                      mac_is_ethernet=False):
+                      mac_is_ethernet=False, group_by_mac=None, uptime_by_mac=None):
     """Build AP dicts from walked table columns.
 
     primary_rows enumerates the table via a readable column; its OID index
@@ -466,6 +532,8 @@ def _build_ap_records(primary_rows, ip_map, model_map, serial_map, clients_by_ma
             model=_text_or_none(model_map.get(suffix)) if model_map else None,
             serial_number=_text_or_none(serial_map.get(suffix)) if serial_map else None,
             client_count=clients_by_mac.get(mac),
+            ap_group=(group_by_mac or {}).get(mac),
+            ap_uptime=(uptime_by_mac or {}).get(mac),
         ))
     return aps
 
@@ -670,9 +738,16 @@ async def _fetch_wlc_aps_aireos(engine, auth_data, device_ip):
     )
     statuses = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_OPER_STATUS))
     clients = _sum_clients_by_mac(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_LOAD_CLIENTS))
+    groups = _text_values_by_mac(
+        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_GROUP)
+    )
+    uptimes = _uptimes_by_mac(
+        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_UPTIME)
+    )
     return _build_ap_records(primary, ips, models, serials, clients,
                              status_map=statuses, status_check=_is_ap_associated_status,
-                             ethernet_by_mac=ethernet_macs)
+                             ethernet_by_mac=ethernet_macs,
+                             group_by_mac=groups, uptime_by_mac=uptimes)
 
 
 async def _fetch_wlc_aps_iosxe(engine, auth_data, device_ip):
@@ -694,8 +769,15 @@ async def _fetch_wlc_aps_iosxe(engine, auth_data, device_ip):
         # still passed through; _snmp_ip_to_str rejects anything not 4 bytes.
         if addr_type is None or addr_type == 1:
             ip_map[suffix] = raw_addr
+    groups = _text_values_by_mac(
+        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_IOSXE_AP_GROUP)
+    )
+    uptimes = _uptimes_by_mac(
+        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_IOSXE_AP_UPTIME)
+    )
     return _build_ap_records(primary, ip_map, None, None, clients,
-                             ethernet_by_mac=ethernet_macs)
+                             ethernet_by_mac=ethernet_macs,
+                             group_by_mac=groups, uptime_by_mac=uptimes)
 
 
 async def _fetch_wlc_aps_arubaos(engine, auth_data, device_ip):
@@ -708,9 +790,16 @@ async def _fetch_wlc_aps_arubaos(engine, auth_data, device_ip):
     serials = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_SERIAL))
     statuses = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_STATUS))
     clients = _sum_clients_by_mac(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_RADIO_CLIENTS))
+    groups = _text_values_by_mac(
+        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_GROUP)
+    )
+    uptimes = _uptimes_by_mac(
+        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_UPTIME)
+    )
     return _build_ap_records(primary, ips, models, serials, clients,
                              status_map=statuses, status_check=_is_ap_up_status,
-                             mac_is_ethernet=True)
+                             mac_is_ethernet=True,
+                             group_by_mac=groups, uptime_by_mac=uptimes)
 
 
 async def _fetch_wlc_aps_aruba_instant(engine, auth_data, device_ip):
@@ -723,9 +812,12 @@ async def _fetch_wlc_aps_aruba_instant(engine, auth_data, device_ip):
     serials = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_AP_SERIAL))
     statuses = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_AP_STATUS))
     clients = _sum_clients_by_mac(await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_RADIO_CLIENTS))
+    uptimes = _uptimes_by_mac(
+        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBA_IAP_AP_UPTIME)
+    )
     return _build_ap_records(primary, ips, models, serials, clients,
                              status_map=statuses, status_check=_is_ap_up_status,
-                             mac_is_ethernet=True)
+                             mac_is_ethernet=True, uptime_by_mac=uptimes)
 
 
 def _extract_scalar(var_binds, oid):
@@ -795,6 +887,65 @@ _WLC_AP_BUILDERS = (
     ("arubaos", _fetch_wlc_aps_arubaos),
     ("aruba_instant", _fetch_wlc_aps_aruba_instant),
 )
+
+# Client tables per platform: (AP radio MAC column, IP, username, SSID).
+# Each table is indexed by the client's MAC address.
+_WLC_CLIENT_COLUMNS = {
+    "aireos": (
+        SNMP_OID_AIREOS_CLIENT_AP_MAC,
+        SNMP_OID_AIREOS_CLIENT_IP,
+        SNMP_OID_AIREOS_CLIENT_USERNAME,
+        SNMP_OID_AIREOS_CLIENT_SSID,
+    ),
+    "iosxe": (
+        SNMP_OID_IOSXE_CLIENT_AP_MAC,
+        SNMP_OID_IOSXE_CLIENT_IP,
+        SNMP_OID_IOSXE_CLIENT_USERNAME,
+        SNMP_OID_IOSXE_CLIENT_SSID,
+    ),
+}
+
+
+async def _fetch_wlc_clients(engine, auth_data, device_ip, target_mac, platform):
+    """List clients associated to one AP (radio MAC) on a Cisco WLC.
+
+    The client table is indexed by client MAC; a column identifies the AP
+    radio MAC. Returns a list of {mac, ip_address, username, ssid} sorted by
+    MAC. An absent/empty table yields [], so a refresh never fails because the
+    client table is unavailable.
+    """
+    columns = _WLC_CLIENT_COLUMNS.get(platform)
+    if not columns:
+        return []
+    ap_mac_oid, ip_oid, username_oid, ssid_oid = columns
+
+    primary = await _walk_snmp_column(engine, auth_data, device_ip, ap_mac_oid)
+    matched = []
+    for suffix, raw_ap_mac in primary:
+        if _snmp_mac_to_str(raw_ap_mac) != target_mac:
+            continue
+        client_mac = _mac_from_suffix(suffix)
+        if client_mac:
+            matched.append((suffix, client_mac))
+    if not matched:
+        return []
+
+    ips = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, ip_oid))
+    usernames = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, username_oid))
+    ssids = _rows_to_map(await _walk_snmp_column(engine, auth_data, device_ip, ssid_oid))
+
+    clients = []
+    for suffix, client_mac in matched:
+        raw_ip = ips.get(suffix)
+        ip_address = _clean_ap_ip(_snmp_ip_to_str(raw_ip)) if raw_ip is not None else None
+        clients.append({
+            "mac": client_mac,
+            "ip_address": ip_address,
+            "username": _text_or_none(usernames.get(suffix)),
+            "ssid": _text_or_none(ssids.get(suffix)),
+        })
+    clients.sort(key=lambda item: item["mac"])
+    return clients
 
 
 async def _fetch_wlc_cdp_neighbors(engine, auth_data, device_ip, target_mac=None):
@@ -873,11 +1024,13 @@ async def _fetch_wlc_aps_with_platform(engine, auth_data, device_ip):
 
 async def fetch_wlc_access_points(device_ip, snmp_version, community=None, v3_user=None,
                                   v3_auth=None, v3_priv=None, engine=None):
-    """Read associated APs (with per-AP client counts) from a wireless controller.
+    """Read associated APs (with per-AP client counts, group and uptime) from a WLC.
 
     Tries the supported controller families in turn, hinting the likely one
     from sysDescr/sysName. Returns a list of AP dicts (empty list is never
     returned; an unreadable/unsupported controller raises WlcSnmpError).
+    Per-AP group/uptime are best effort: platforms or firmware that do not
+    expose those columns yield None for those fields.
     """
     auth_data = _build_snmp_auth_data(device_ip, snmp_version, community, v3_user, v3_auth, v3_priv)
     if auth_data is None:
@@ -891,12 +1044,13 @@ async def fetch_wlc_access_points(device_ip, snmp_version, community=None, v3_us
 
 async def fetch_wlc_ap_details(device_ip, snmp_version, ap_mac, community=None,
                                v3_user=None, v3_auth=None, v3_priv=None, engine=None):
-    """Fetch one AP's client count, Ethernet MAC and cached CDP neighbors.
+    """Fetch one AP's client list/count, group, uptime, Ethernet MAC and CDP neighbors.
 
     Returns a dict with mac (controller lookup key), ethernet_mac, client_count,
-    cdp_supported and cdp_neighbors, or None when the controller does not list
-    that AP. Raises WlcSnmpError when the controller cannot be queried at all.
-    CDP is best-effort and only queried on Cisco controllers.
+    ap_group, ap_uptime, clients_supported, clients, cdp_supported and
+    cdp_neighbors, or None when the controller does not list that AP. Raises
+    WlcSnmpError when the controller cannot be queried at all. Client-list and
+    CDP details are best-effort and only queried on Cisco controllers.
     """
     target_mac = normalize_mac_address(ap_mac)
     if not target_mac:
@@ -912,6 +1066,13 @@ async def fetch_wlc_ap_details(device_ip, snmp_version, ap_mac, community=None,
     if match is None:
         return None
 
+    clients_supported = platform in _WLC_CLIENT_COLUMNS
+    clients = []
+    if clients_supported:
+        clients = await _fetch_wlc_clients(
+            engine, auth_data, device_ip, target_mac, platform,
+        )
+
     cdp_supported = platform in ("aireos", "iosxe")
     cdp_neighbors = []
     if cdp_supported:
@@ -922,6 +1083,10 @@ async def fetch_wlc_ap_details(device_ip, snmp_version, ap_mac, community=None,
         "mac": match["mac"],
         "ethernet_mac": match.get("ethernet_mac"),
         "client_count": match.get("client_count"),
+        "ap_group": match.get("ap_group"),
+        "ap_uptime": match.get("ap_uptime"),
+        "clients_supported": clients_supported,
+        "clients": clients,
         "cdp_supported": cdp_supported,
         "cdp_neighbors": cdp_neighbors,
     }

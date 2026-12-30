@@ -1539,6 +1539,43 @@
         }
     }
 
+    // Clients associated to an AP, as last reported by its WLC.
+    function renderApClientList(dev) {
+        const el = document.getElementById('detailApClients');
+        if (!el) return;
+        const data = dev && dev.ap_clients_data;
+        if (!data || typeof data !== 'object') {
+            el.innerHTML = '<span class="fst-italic">No client list fetched yet. Refresh to query the linked WLC.</span>';
+            return;
+        }
+        if (data.supported === false) {
+            el.innerHTML = '<span class="fst-italic">Client list is only reported by Cisco WLCs.</span>';
+            return;
+        }
+        const clients = Array.isArray(data.clients) ? data.clients : [];
+        if (!clients.length) {
+            el.innerHTML = '<span class="fst-italic">No associated clients reported for this AP.</span>';
+            return;
+        }
+        el.innerHTML = clients.map((c, idx) => {
+            if (!c || typeof c !== 'object') return '';
+            const meta = [];
+            if (snmpHasValue(c.ip_address)) meta.push('IP ' + c.ip_address);
+            if (snmpHasValue(c.username)) meta.push('User ' + c.username);
+            if (snmpHasValue(c.ssid)) meta.push('SSID ' + c.ssid);
+            const metaHtml = meta.length
+                ? `<div class="text-secondary" style="font-size: 0.72rem; word-break: break-word;">${escapeHtml(meta.join(' \u00b7 '))}</div>`
+                : '';
+            const style = idx === clients.length - 1
+                ? ''
+                : 'border-bottom: 1px solid #1f1f1f; padding-bottom: 0.4rem; margin-bottom: 0.4rem;';
+            return `<div style="${style}">
+                <div class="text-white" style="font-family: monospace;">${escapeHtml(c.mac || '\u2014')}</div>
+                ${metaHtml}
+            </div>`;
+        }).join('');
+    }
+
     // Cached CDP neighbor detail for an AP, as last reported by its WLC.
     function renderApCdpDetails(dev) {
         const el = document.getElementById('detailApCdp');
@@ -1590,10 +1627,18 @@
         const countEl = document.getElementById('detailApClientCount');
         const updatedEl = document.getElementById('detailApClientsUpdated');
         const infoEl = document.getElementById('detailApLinkInfo');
+        const groupEl = document.getElementById('detailApGroup');
+        const uptimeEl = document.getElementById('detailApUptime');
         if (countEl) {
             countEl.innerText = snmpHasValue(dev.client_count)
                 ? snmpFormatCount(dev.client_count)
                 : '\u2014';
+        }
+        if (groupEl) {
+            groupEl.innerText = snmpHasValue(dev.ap_group) ? dev.ap_group : '\u2014';
+        }
+        if (uptimeEl) {
+            uptimeEl.innerText = snmpHasValue(dev.ap_uptime) ? dev.ap_uptime : '\u2014';
         }
         if (updatedEl) {
             if (snmpHasValue(dev.client_count_updated_at)) {
@@ -1625,6 +1670,7 @@
             }
             infoEl.innerHTML = info;
         }
+        renderApClientList(dev);
         renderApCdpDetails(dev);
     }
 
@@ -1665,10 +1711,17 @@
                     const clients = snmpHasValue(ap.client_count) ? snmpFormatCount(ap.client_count) + ' clients' : '';
                     const border = idx === aps.length - 1 ? 'none' : '1px solid #1f1f1f';
                     const sub = [ap.ip_address, ap.ap_ethernet_mac || ap.ap_mac].filter(Boolean).join(' \u00b7 ');
+                    const apMeta = [];
+                    if (snmpHasValue(ap.ap_group)) apMeta.push('Group ' + ap.ap_group);
+                    if (snmpHasValue(ap.ap_uptime)) apMeta.push('Uptime ' + ap.ap_uptime);
+                    const apMetaHtml = apMeta.length
+                        ? `<div class="text-secondary text-truncate" style="font-size: 0.68rem;">${escapeHtml(apMeta.join(' \u00b7 '))}</div>`
+                        : '';
                     return `<div class="d-flex justify-content-between align-items-center gap-2 py-2 px-1" data-action="open-device" data-device="${escapeHtml(enc)}" data-detail-push="1" title="Open AP details" style="cursor: pointer; border-bottom: ${border};">
                         <div style="min-width: 0;">
                             <div class="text-white text-truncate">${escapeHtml(ap.name || ap.ip_address || 'Access Point')}</div>
                             <div class="text-secondary text-truncate" style="font-size: 0.7rem; font-family: monospace;">${escapeHtml(sub)}</div>
+                            ${apMetaHtml}
                         </div>
                         <div class="text-end text-nowrap">
                             <div class="text-${colorClass} fw-bold" style="font-size: 0.72rem;"><span class="indicator ind-${indClass}"></span>${escapeHtml(apStatus)}</div>
@@ -1862,7 +1915,7 @@
             apClientsBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" style="width: 0.75rem; height: 0.75rem;"></span>Fetching...';
             authFetch(`/api/devices/${dev.id}/clients/refresh`, { method: 'POST' })
                 .then(r => r.json().catch(() => null).then(body => {
-                    if (!r.ok) throw new Error(apiErrorDetail(body, 'Client count refresh failed'));
+                    if (!r.ok) throw new Error(apiErrorDetail(body, 'AP details refresh failed'));
                     return body;
                 }))
                 .then(body => {
@@ -1881,7 +1934,7 @@
                     triggerRefresh(false);
                 })
                 .catch(err => {
-                    showErrorToast((err && err.message) || 'Client count refresh failed');
+                    showErrorToast((err && err.message) || 'AP details refresh failed');
                     apClientsBtn.innerHTML = defaultHtml;
                     apClientsBtn.disabled = false;
                 });
@@ -2125,6 +2178,12 @@
                         badge = ' <span class="badge bg-warning bg-opacity-25 text-warning border border-warning" style="font-size: 0.65rem;">No IP</span>';
                     }
                     const clients = snmpHasValue(ap.client_count) ? snmpFormatCount(ap.client_count) : '\u2014';
+                    const apGroup = snmpHasValue(ap.ap_group)
+                        ? `<div class="text-secondary" style="font-size: 0.68rem;">Group: ${escapeHtml(ap.ap_group)}</div>`
+                        : '';
+                    const apUptime = snmpHasValue(ap.ap_uptime)
+                        ? `<div class="text-secondary text-nowrap" style="font-size: 0.68rem;">up ${escapeHtml(ap.ap_uptime)}</div>`
+                        : '';
                     const ethMac = ap.ethernet_mac || '';
                     const radioMac = ap.mac || '';
                     const macCell = (ethMac && radioMac && ethMac !== radioMac)
@@ -2132,11 +2191,11 @@
                         : `<span class="text-secondary" style="font-family: monospace; font-size: 0.78rem;">${escapeHtml(ethMac || radioMac || '\u2014')}</span>`;
                     return `<tr>
                         <td class="ps-3 border-secondary"><input class="form-check-input wlc-ap-checkbox bg-transparent border-secondary shadow-none" type="checkbox" data-idx="${idx}" ${locked ? 'disabled' : ''}></td>
-                        <td class="text-white border-secondary">${escapeHtml(ap.name || ap.mac || 'Unknown')}${badge}</td>
+                        <td class="text-white border-secondary">${escapeHtml(ap.name || ap.mac || 'Unknown')}${badge}${apGroup}</td>
                         <td class="text-secondary border-secondary" style="font-family: monospace;">${escapeHtml(ap.ip_address || '\u2014')}</td>
                         <td class="text-secondary border-secondary">${macCell}</td>
                         <td class="text-secondary border-secondary">${escapeHtml(ap.model || '\u2014')}</td>
-                        <td class="text-white border-secondary text-end pe-3">${escapeHtml(clients)}</td>
+                        <td class="text-white border-secondary text-end pe-3">${escapeHtml(clients)}${apUptime}</td>
                     </tr>`;
                 }).join('');
             }
@@ -2772,7 +2831,9 @@
                         ip_address: ap.ip_address,
                         model: ap.model || null,
                         serial_number: ap.serial_number || null,
-                        client_count: (ap.client_count === null || ap.client_count === undefined) ? null : ap.client_count
+                        client_count: (ap.client_count === null || ap.client_count === undefined) ? null : ap.client_count,
+                        ap_group: ap.ap_group || null,
+                        ap_uptime: ap.ap_uptime || null
                     }))
                 });
                 _wlcImportBusy = true;

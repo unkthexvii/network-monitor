@@ -91,11 +91,14 @@ async def test_preview_marks_aps_already_monitored_by_ip_or_mac(tmp_path):
             aps = [
                 {"mac": "00:11:22:33:44:01", "ethernet_mac": "AA:BB:CC:DD:EE:01",
                  "name": "AP-1", "ip_address": "10.0.0.51",
-                 "model": "M1", "serial_number": "S1", "client_count": 3},
+                 "model": "M1", "serial_number": "S1", "client_count": 3,
+                 "ap_group": "Lobby-Group", "ap_uptime": "13d 21:50:15"},
                 {"mac": "AA:BB:CC:DD:EE:02", "name": "AP-2", "ip_address": "10.0.0.52",
-                 "model": "M2", "serial_number": "S2", "client_count": 0},
+                 "model": "M2", "serial_number": "S2", "client_count": 0,
+                 "ap_group": None, "ap_uptime": None},
                 {"mac": "00:11:22:33:44:03", "name": "AP-3", "ip_address": "10.0.0.53",
-                 "model": "M3", "serial_number": "S3", "client_count": None},
+                 "model": "M3", "serial_number": "S3", "client_count": None,
+                 "ap_group": "Lobby-Group", "ap_uptime": None},
             ]
             mock_fetch = AsyncMock(return_value=aps)
             with patch("core.snmp_engine.fetch_wlc_access_points", new=mock_fetch):
@@ -119,6 +122,12 @@ async def test_preview_marks_aps_already_monitored_by_ip_or_mac(tmp_path):
             # Real zero survives, unavailable stays None.
             assert result["AP-2"]["client_count"] == 0
             assert result["AP-3"]["client_count"] is None
+            # AP group / uptime are passed through as reported by the controller.
+            assert result["AP-1"]["ap_group"] == "Lobby-Group"
+            assert result["AP-1"]["ap_uptime"] == "13d 21:50:15"
+            assert result["AP-2"]["ap_group"] is None
+            assert result["AP-2"]["ap_uptime"] is None
+            assert result["AP-3"]["ap_group"] == "Lobby-Group"
     finally:
         await engine.dispose()
 
@@ -268,6 +277,11 @@ def test_wlc_request_validation_rejects_bad_ip_and_version():
         WlcApPreviewRequest(wlc_ip="10.0.0.5", snmp_version="None", snmp_community="public")
     with pytest.raises(Exception):
         WlcApImportItem(mac="AA:BB:CC:DD:EE:FF", ip_address="10.0.0.9", client_count=-1)
+    # AP group / uptime from the preview are length-limited before import.
+    with pytest.raises(Exception):
+        WlcApImportItem(mac="AA:BB:CC:DD:EE:FF", ip_address="10.0.0.9", ap_group="x" * 129)
+    with pytest.raises(Exception):
+        WlcApImportItem(mac="AA:BB:CC:DD:EE:FF", ip_address="10.0.0.9", ap_uptime="x" * 65)
 
 
 # ── Import ───────────────────────────────────────────────────────────────
@@ -280,8 +294,9 @@ async def test_import_creates_wlc_and_linked_ping_only_aps(tmp_path):
         async with session_factory() as session:
             req = _import_req([
                 _ap("00:11:22:33:44:01", "10.0.0.51", name="AP-Lobby", client_count=0,
-                    ethernet_mac="aa-bb-cc-dd-ee-f1"),
-                _ap("aa-bb-cc-dd-ee-02", "10.0.0.52", name="AP-Warehouse", client_count=None, serial_number=None),
+                    ethernet_mac="aa-bb-cc-dd-ee-f1", ap_group="Lobby-Group", ap_uptime="13d 21:50:15"),
+                _ap("aa-bb-cc-dd-ee-02", "10.0.0.52", name="AP-Warehouse", client_count=None, serial_number=None,
+                    ap_group="", ap_uptime=""),
             ])
             with patch("api.devices.device_cache.refresh_from_db", new=AsyncMock()) as mock_refresh:
                 resp = await import_wlc_access_points(req, session=session)
@@ -318,6 +333,7 @@ async def test_import_creates_wlc_and_linked_ping_only_aps(tmp_path):
                 assert ap.check_interval == 120
                 assert (ap.site, ap.location, ap.rack) == ("HQ", "Floor 1", "R1")
             assert [ap.ap_ethernet_mac for ap in aps] == ["AA:BB:CC:DD:EE:F1", None]
+            assert [ap.ap_group for ap in aps] == ["Lobby-Group", None]
 
             st_lobby = (await session.execute(
                 select(DeviceStatus).where(DeviceStatus.device_id == aps[0].id)
@@ -326,6 +342,7 @@ async def test_import_creates_wlc_and_linked_ping_only_aps(tmp_path):
             assert st_lobby.client_count == 0
             assert st_lobby.client_count_updated_at is not None
             assert st_lobby.serial_number == "FOC123"
+            assert st_lobby.ap_uptime == "13d 21:50:15"
 
             st_wh = (await session.execute(
                 select(DeviceStatus).where(DeviceStatus.device_id == aps[1].id)
@@ -333,6 +350,32 @@ async def test_import_creates_wlc_and_linked_ping_only_aps(tmp_path):
             assert st_wh.client_count is None
             assert st_wh.client_count_updated_at is None
             assert st_wh.serial_number is None
+            assert st_wh.ap_uptime is None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_uptime_only_still_records_snapshot_time(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            req = _import_req([
+                _ap("00:11:22:33:44:01", "10.0.0.51", client_count=None,
+                    ap_group="  Lobby-Group  ", ap_uptime=" 0d 01:00:00 "),
+            ])
+            with patch("api.devices.device_cache.refresh_from_db", new=AsyncMock()):
+                resp = await import_wlc_access_points(req, session=session)
+            ap = (await session.execute(
+                select(Device).where(Device.wlc_device_id == resp["wlc_device_id"])
+            )).scalars().one()
+            status = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap.id)
+            )).scalar_one()
+            assert ap.ap_group == "Lobby-Group"
+            assert status.ap_uptime == "0d 01:00:00"
+            assert status.client_count is None
+            assert status.client_count_updated_at is not None
     finally:
         await engine.dispose()
 
@@ -514,6 +557,13 @@ async def test_refresh_clients_persists_zero_and_uses_linked_wlc_credentials(tmp
                 "mac": "00:11:22:33:44:55",
                 "ethernet_mac": "aa:bb:cc:dd:ee:01",
                 "client_count": 0,
+                "ap_group": " Lobby-Group ",
+                "ap_uptime": "13d 21:50:15",
+                "clients_supported": True,
+                "clients": [{
+                    "mac": "AA:BB:CC:DD:EE:01", "ip_address": "10.0.0.100",
+                    "username": "alice", "ssid": "Corp",
+                }],
                 "cdp_supported": True,
                 "cdp_neighbors": [{
                     "name": "CORE-SW1", "ip_address": "10.0.0.2", "port": "Gi1/0/12",
@@ -532,6 +582,15 @@ async def test_refresh_clients_persists_zero_and_uses_linked_wlc_credentials(tmp
             assert resp["elapsed_s"] >= 0
             assert resp["device"]["client_count"] == 0
             assert resp["device"]["ap_ethernet_mac"] == "AA:BB:CC:DD:EE:01"
+            assert resp["device"]["ap_group"] == "Lobby-Group"
+            assert resp["device"]["ap_uptime"] == "13d 21:50:15"
+            assert resp["device"]["ap_clients_data"] == {
+                "supported": True,
+                "clients": [{
+                    "mac": "AA:BB:CC:DD:EE:01", "ip_address": "10.0.0.100",
+                    "username": "alice", "ssid": "Corp",
+                }],
+            }
             assert resp["device"]["ap_cdp_data"]["supported"] is True
             assert resp["device"]["ap_cdp_data"]["neighbors"][0]["name"] == "CORE-SW1"
             assert resp["device"]["client_count_updated_at"].endswith("+00:00")
@@ -544,10 +603,60 @@ async def test_refresh_clients_persists_zero_and_uses_linked_wlc_credentials(tmp
             )).scalar_one()
             assert persisted.client_count == 0
             assert persisted.client_count_updated_at > datetime(2025, 1, 1, 12, 0, 0)
+            assert persisted.ap_uptime == "13d 21:50:15"
+            clients_snapshot = json.loads(persisted.ap_clients_data)
+            assert clients_snapshot["supported"] is True
+            assert clients_snapshot["clients"][0]["username"] == "alice"
             cdp_snapshot = json.loads(persisted.ap_cdp_data)
             assert cdp_snapshot["neighbors"][0]["name"] == "CORE-SW1"
             persisted_ap = await session.get(Device, ap_id)
             assert persisted_ap.ap_ethernet_mac == "AA:BB:CC:DD:EE:01"
+            assert persisted_ap.ap_group == "Lobby-Group"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_refresh_clients_keeps_group_clears_uptime_when_unreported(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            _wlc_id, ap_id = await _seed_linked_ap(
+                session,
+                ap_overrides={"ap_group": "Old-Group"},
+                client_count=3, updated_at=datetime(2025, 1, 1, 12, 0, 0),
+            )
+            status = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap_id)
+            )).scalar_one()
+            status.ap_uptime = "1d 00:00:00"
+            await session.commit()
+
+            mock_fetch = AsyncMock(return_value={
+                "mac": "00:11:22:33:44:55",
+                "ethernet_mac": None,
+                "client_count": 3,
+                "ap_group": None,
+                "ap_uptime": None,
+                "clients_supported": False,
+                "clients": [],
+                "cdp_supported": False,
+                "cdp_neighbors": [],
+            })
+            with patch("core.snmp_engine.fetch_wlc_ap_details", new=mock_fetch):
+                resp = await refresh_device_clients(ap_id, session=session)
+
+            # A platform/firmware without the group/uptime columns degrades gracefully.
+            assert resp["device"]["ap_group"] == "Old-Group"
+            assert resp["device"]["ap_uptime"] is None
+            assert resp["device"]["ap_clients_data"] == {"supported": False, "clients": []}
+
+        async with session_factory() as session:
+            persisted = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap_id)
+            )).scalar_one()
+            assert persisted.ap_uptime is None
+            assert json.loads(persisted.ap_clients_data) == {"supported": False, "clients": []}
     finally:
         await engine.dispose()
 
@@ -569,6 +678,10 @@ async def test_refresh_clients_supports_v3_linked_wlc(tmp_path):
                 "mac": "00:11:22:33:44:55",
                 "ethernet_mac": None,
                 "client_count": 12,
+                "ap_group": None,
+                "ap_uptime": None,
+                "clients_supported": False,
+                "clients": [],
                 "cdp_supported": False,
                 "cdp_neighbors": [],
             })
@@ -581,6 +694,7 @@ async def test_refresh_clients_supports_v3_linked_wlc(tmp_path):
             assert resp["device"]["client_count"] == 12
             assert resp["device"]["ap_ethernet_mac"] is None
             assert resp["device"]["ap_cdp_data"] == {"supported": False, "neighbors": []}
+            assert resp["device"]["ap_clients_data"] == {"supported": False, "clients": []}
     finally:
         await engine.dispose()
 
@@ -600,8 +714,16 @@ async def test_refresh_clients_failure_keeps_previous_snapshot(tmp_path, side_ef
         old_time = datetime(2025, 5, 1, 12, 0, 0)
         async with session_factory() as session:
             _wlc_id, ap_id = await _seed_linked_ap(
-                session, client_count=7, updated_at=old_time,
+                session, ap_overrides={"ap_group": "Old-Group"},
+                client_count=7, updated_at=old_time,
             )
+            status = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap_id)
+            )).scalar_one()
+            status.ap_uptime = "13d 21:50:15"
+            status.ap_cdp_data = json.dumps({"supported": True, "neighbors": [{"name": "OLD-SW"}]})
+            status.ap_clients_data = json.dumps({"supported": True, "clients": [{"mac": "AA:BB:CC:DD:EE:01"}]})
+            await session.commit()
             if isinstance(side_effect, Exception):
                 mock_fetch = AsyncMock(side_effect=side_effect)
             else:
@@ -620,7 +742,11 @@ async def test_refresh_clients_failure_keeps_previous_snapshot(tmp_path, side_ef
             )).scalar_one()
             assert persisted.client_count == 7
             assert persisted.client_count_updated_at == old_time
-            assert persisted.ap_cdp_data is None
+            assert persisted.ap_uptime == "13d 21:50:15"
+            assert json.loads(persisted.ap_cdp_data)["neighbors"][0]["name"] == "OLD-SW"
+            assert json.loads(persisted.ap_clients_data)["clients"][0]["mac"] == "AA:BB:CC:DD:EE:01"
+            persisted_ap = await session.get(Device, ap_id)
+            assert persisted_ap.ap_group == "Old-Group"
     finally:
         await engine.dispose()
 
@@ -694,7 +820,7 @@ async def test_read_device_aps_lists_only_linked_aps_sorted_by_name(tmp_path):
             ap_lower = Device(
                 name="ap-1", ip_address="10.0.0.51", device_type="Access Point",
                 wlc_device_id=wlc.id, ap_mac="00:11:22:33:44:51",
-                ap_ethernet_mac="AA:BB:CC:DD:EE:51",
+                ap_ethernet_mac="AA:BB:CC:DD:EE:51", ap_group="Lobby-Group",
             )
             ap_other = Device(
                 name="AP-Branch", ip_address="10.0.0.61", device_type="Access Point",
@@ -714,9 +840,15 @@ async def test_read_device_aps_lists_only_linked_aps_sorted_by_name(tmp_path):
                 DeviceStatus(
                     device_id=ap_lower.id, status="ONLINE", fail_count=0,
                     client_count=5, client_count_updated_at=datetime(2025, 2, 1, 12, 0, 0),
+                    ap_uptime="13d 21:50:15",
                     ap_cdp_data=json.dumps({
                         "supported": True,
                         "neighbors": [{"name": "CORE-SW1", "ip_address": "10.0.0.2"}],
+                    }),
+                    ap_clients_data=json.dumps({
+                        "supported": True,
+                        "clients": [{"mac": "AA:BB:CC:DD:EE:01", "ip_address": "10.0.0.100",
+                                     "username": "alice", "ssid": "Corp"}],
                     }),
                 ),
                 DeviceStatus(device_id=ap_other.id, status="ONLINE", fail_count=0),
@@ -736,11 +868,18 @@ async def test_read_device_aps_lists_only_linked_aps_sorted_by_name(tmp_path):
             assert first["wlc_device_id"] == wlc.id
             assert first["ap_mac"] == "00:11:22:33:44:51"
             assert first["ap_ethernet_mac"] == "AA:BB:CC:DD:EE:51"
+            assert first["ap_group"] == "Lobby-Group"
+            assert first["ap_uptime"] == "13d 21:50:15"
             assert first["ap_cdp_data"]["neighbors"][0]["name"] == "CORE-SW1"
+            assert first["ap_clients_data"]["supported"] is True
+            assert first["ap_clients_data"]["clients"][0]["username"] == "alice"
             assert second["status"] == "OFFLINE"
             assert second["client_count"] is None
             assert second["ap_ethernet_mac"] is None
+            assert second["ap_group"] is None
+            assert second["ap_uptime"] is None
             assert second["ap_cdp_data"] is None
+            assert second["ap_clients_data"] is None
 
             with pytest.raises(HTTPException) as exc_info:
                 await read_device_aps(999999, session=session)
@@ -808,9 +947,11 @@ async def test_init_db_migrates_wlc_columns_on_existing_database(tmp_path):
             from sqlalchemy import text
             device_cols = {row[1] for row in (await conn.execute(text("PRAGMA table_info(devices)"))).fetchall()}
             status_cols = {row[1] for row in (await conn.execute(text("PRAGMA table_info(device_status)"))).fetchall()}
-        assert {"wlc_device_id", "ap_mac", "ap_ethernet_mac"} <= device_cols
+        assert {"wlc_device_id", "ap_mac", "ap_ethernet_mac", "ap_group"} <= device_cols
         assert "client_count_updated_at" in status_cols
+        assert "ap_uptime" in status_cols
         assert "ap_cdp_data" in status_cols
+        assert "ap_clients_data" in status_cols
         # Idempotent: a second run adds nothing and does not raise.
         await db_session.init_db()
     finally:

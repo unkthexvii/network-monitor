@@ -17,8 +17,8 @@ Welcome to the documentation for the Network Monitoring System. This system moni
   - HTML structure and dark NOC style system.
   - SPA controller logic (`app.js`), page routing, and SSE listener.
   - Dashboard analytics, interactive topology map, and sound alarm systems.
-  - Details panel showing the on-demand SNMP snapshot with manual Refresh (last fetched time, WLC client/AP counts, serial number, formatted device metrics), a read-only-safe Imported Access Points list on WLC devices (click-through to each AP), and a read-only-safe AP Details via WLC block for APs imported from a WLC (client MAC count, radio and Ethernet MAC, linked controller name/IP, cached CDP neighbor, on-demand refresh).
-  - "Import APs from WLC" modal (preview associated APs, select and import them as linked Access Point devices).
+  - Details panel showing the on-demand SNMP snapshot with manual Refresh (last fetched time, WLC client/AP counts, serial number, formatted device metrics), a read-only-safe Imported Access Points list on WLC devices (click-through to each AP, with AP group/uptime when reported), and a read-only-safe AP Details via WLC block for APs imported from a WLC (associated client count and client list with MAC/IP/username/SSID, AP group, uptime, radio and Ethernet MAC, linked controller name/IP, cached CDP neighbor, on-demand refresh).
+  - "Import APs from WLC" modal (preview associated APs with client count, AP group, uptime and MAC addresses; select and import them as linked Access Point devices).
 
 - [3. Backend Core Documentation](backend.md)
   - Initialization flows, elevation guards, and port conflicts checks.

@@ -47,6 +47,8 @@ class Device(Base):
     wlc_device_id = Column(Integer, ForeignKey('devices.id', ondelete='SET NULL'), nullable=True)
     ap_mac = Column(String)
     ap_ethernet_mac = Column(String)
+    # AP group on AireOS/ArubaOS, site tag on IOS-XE (last reported by the WLC).
+    ap_group = Column(String)
 
     # Float type — SQLite uses dynamic typing so existing Integer values
     # in old databases are automatically readable as floats. No migration needed.
@@ -112,7 +114,9 @@ class DeviceStatus(Base):
     sys_uptime = Column(String)
     client_count = Column(Integer)
     client_count_updated_at = Column(DateTime)
+    ap_uptime = Column(String) # AP uptime formatted as Xd HH:MM:SS, last reported by the WLC
     ap_cdp_data = Column(String) # JSON: {"supported": bool, "neighbors": [...]}
+    ap_clients_data = Column(String) # JSON: {"supported": bool, "clients": [...]}
     ap_count = Column(Integer)
     serial_number = Column(String)
     snmp_custom_data = Column(String) # JSON payload

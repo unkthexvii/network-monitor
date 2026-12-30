@@ -700,7 +700,7 @@
                 </div>
                 <div class="modal-body p-4" style="min-height: 250px;">
                     <div id="wlcImportStep1">
-                        <p class="text-secondary mb-3" style="font-size: 0.85rem;">Select a monitored wireless controller to reuse its saved SNMP settings, or choose another/new WLC and enter its details. Imported APs are monitored by ping; their client MAC count, Ethernet MAC and CDP neighbor details can be fetched on demand from the controller.</p>
+                        <p class="text-secondary mb-3" style="font-size: 0.85rem;">Select a monitored wireless controller to reuse its saved SNMP settings, or choose another/new WLC and enter its details. Imported APs are monitored by ping; their associated clients, AP group, uptime, Ethernet MAC and CDP neighbor details can be fetched on demand from the controller.</p>
                         <div class="row g-3 mb-3">
                             <div class="col-12">
                                 <label class="form-label text-secondary small mb-1" for="wlcImportDeviceSelect">Wireless Controller</label>
@@ -867,7 +867,7 @@
             <div class="mb-4" id="apClientsSection" style="display: none;">
                 <div class="d-flex justify-content-between align-items-center mb-2">
                     <h6 class="text-secondary mb-0" style="font-size: 0.8rem; letter-spacing: 1px;">AP DETAILS VIA WLC</h6>
-                    <button type="button" id="btnRefreshApClients" class="btn btn-outline-secondary btn-sm py-1 px-2" style="font-size: 0.72rem;" title="Fetch the client MAC count, AP MAC addresses and CDP neighbors from the linked WLC">
+                    <button type="button" id="btnRefreshApClients" class="btn btn-outline-secondary btn-sm py-1 px-2" style="font-size: 0.72rem;" title="Fetch the associated clients, AP group, uptime, AP MAC addresses and CDP neighbors from the linked WLC">
                         <i class="bi bi-arrow-clockwise"></i> Refresh
                     </button>
                 </div>
@@ -875,11 +875,27 @@
                 <div class="bg-black p-3 rounded border mb-2" style="border-color: #222 !important;">
                     <div class="d-flex justify-content-between align-items-end gap-3">
                         <div>
-                            <div class="text-secondary mb-1" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">Client MAC Count</div>
+                            <div class="text-secondary mb-1" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">Associated Clients</div>
                             <div class="fw-bold fs-5 text-white" id="detailApClientCount">&mdash;</div>
                         </div>
                         <div class="text-end text-secondary" id="detailApLinkInfo" style="font-size: 0.72rem; line-height: 1.55; word-break: break-word;"></div>
                     </div>
+                </div>
+                <div class="bg-black p-3 rounded border mb-2" style="border-color: #222 !important;">
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <div class="text-secondary mb-1" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">AP Group</div>
+                            <div class="text-white" id="detailApGroup" style="font-size: 0.85rem; word-break: break-word;">&mdash;</div>
+                        </div>
+                        <div class="col-6">
+                            <div class="text-secondary mb-1" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">AP Uptime</div>
+                            <div class="text-white" id="detailApUptime" style="font-size: 0.85rem;">&mdash;</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="bg-black p-3 rounded border mb-2" style="border-color: #222 !important;">
+                    <div class="text-secondary mb-2" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">Client MAC Addresses</div>
+                    <div id="detailApClients" class="text-secondary" style="font-size: 0.78rem; line-height: 1.5;"></div>
                 </div>
                 <div class="bg-black p-3 rounded border" style="border-color: #222 !important;">
                     <div class="text-secondary mb-2" style="font-size: 0.68rem; letter-spacing: 0.5px; text-transform: uppercase;">CDP Neighbor</div>
