@@ -40,9 +40,13 @@ class Device(Base):
     snmp_v3_auth = Column(String)
     snmp_v3_priv = Column(String)
 
-    # WLC AP linkage: set on access points imported from a wireless controller
+    # WLC AP linkage: set on access points imported from a wireless controller.
+    # ap_mac is the controller's AP table index MAC (radio/base MAC on Cisco,
+    # Ethernet MAC on Aruba) used for SNMP lookups; ap_ethernet_mac is the AP's
+    # wired Ethernet MAC when the controller reports it separately.
     wlc_device_id = Column(Integer, ForeignKey('devices.id', ondelete='SET NULL'), nullable=True)
     ap_mac = Column(String)
+    ap_ethernet_mac = Column(String)
 
     # Float type — SQLite uses dynamic typing so existing Integer values
     # in old databases are automatically readable as floats. No migration needed.
@@ -108,6 +112,7 @@ class DeviceStatus(Base):
     sys_uptime = Column(String)
     client_count = Column(Integer)
     client_count_updated_at = Column(DateTime)
+    ap_cdp_data = Column(String) # JSON: {"supported": bool, "neighbors": [...]}
     ap_count = Column(Integer)
     serial_number = Column(String)
     snmp_custom_data = Column(String) # JSON payload

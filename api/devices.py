@@ -66,7 +66,9 @@ def _device_to_dict(device: Device, status_rec: Optional[DeviceStatus]) -> dict:
         "snmp_updated_at": status_rec.snmp_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.snmp_updated_at else None,
         "wlc_device_id": device.wlc_device_id,
         "ap_mac": device.ap_mac,
+        "ap_ethernet_mac": device.ap_ethernet_mac,
         "client_count_updated_at": status_rec.client_count_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.client_count_updated_at else None,
+        "ap_cdp_data": _safe_json_loads(status_rec.ap_cdp_data) if status_rec else None,
         "status": status_rec.status if status_rec else "UNKNOWN",
         "latency_ms": status_rec.latency_ms if status_rec else 0,
         "packet_loss": status_rec.packet_loss if status_rec else 0,
@@ -580,6 +582,7 @@ class WlcApPreviewRequest(WlcSnmpRequest):
 
 class WlcApImportItem(BaseModel):
     mac: str = Field(max_length=64)
+    ethernet_mac: Optional[str] = Field(default=None, max_length=64)
     name: Optional[str] = Field(default=None, max_length=255)
     ip_address: str = Field(max_length=64)
     model: Optional[str] = Field(default=None, max_length=128)
@@ -800,6 +803,7 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
         if ip in existing_ips or mac in existing_macs:
             skipped += 1
             continue
+        ethernet_mac = normalize_mac_address(item.ethernet_mac) if item.ethernet_mac else None
         ap = Device(
             name=(item.name or "").strip() or mac,
             ip_address=ip,
@@ -813,6 +817,7 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
             snmp_version="None",
             wlc_device_id=wlc.id,
             ap_mac=mac,
+            ap_ethernet_mac=ethernet_mac,
         )
         session.add(ap)
         await session.flush()
@@ -857,8 +862,8 @@ async def read_device_aps(device_id: int, session: AsyncSession = Depends(get_db
 
 @router.post("/api/devices/{device_id}/clients/refresh")
 async def refresh_device_clients(device_id: int, session: AsyncSession = Depends(get_db)):
-    """Fetch an imported AP's wireless client count on demand via its linked WLC."""
-    from core.snmp_engine import WlcSnmpError, fetch_wlc_ap_client_count
+    """Fetch an imported AP's client count, Ethernet MAC and CDP neighbors on demand."""
+    from core.snmp_engine import WlcSnmpError, fetch_wlc_ap_details, normalize_mac_address
 
     device = await get_device(session, device_id)
     if not device:
@@ -873,7 +878,7 @@ async def refresh_device_clients(device_id: int, session: AsyncSession = Depends
 
     t0 = time.monotonic()
     try:
-        count = await fetch_wlc_ap_client_count(
+        details = await fetch_wlc_ap_details(
             device_ip=wlc.ip_address,
             snmp_version=wlc.snmp_version,
             ap_mac=device.ap_mac,
@@ -883,14 +888,22 @@ async def refresh_device_clients(device_id: int, session: AsyncSession = Depends
             v3_priv=wlc.snmp_v3_priv,
         )
     except WlcSnmpError as e:
-        logger.warning(f"AP client refresh failed for device {device_id} via WLC {wlc.id}: {e}")
-        raise HTTPException(status_code=502, detail=f"{e} — previous client count kept")
+        logger.warning(f"AP detail refresh failed for device {device_id} via WLC {wlc.id}: {e}")
+        raise HTTPException(status_code=502, detail=f"{e} — previous AP details kept")
     except Exception as e:
-        logger.warning(f"AP client refresh error for device {device_id} via WLC {wlc.id}: {e}")
-        raise HTTPException(status_code=502, detail="Client count refresh failed — previous client count kept")
-    if count is None:
-        raise HTTPException(status_code=502, detail="WLC did not report a client count for this AP — previous client count kept")
+        logger.warning(f"AP detail refresh error for device {device_id} via WLC {wlc.id}: {e}")
+        raise HTTPException(status_code=502, detail="AP detail refresh failed — previous AP details kept")
+    if details is None:
+        raise HTTPException(status_code=502, detail="WLC did not report this AP — previous AP details kept")
     elapsed = round(time.monotonic() - t0, 2)
+
+    ethernet_mac = normalize_mac_address(details.get("ethernet_mac")) if details.get("ethernet_mac") else None
+    if ethernet_mac:
+        device.ap_ethernet_mac = ethernet_mac
+    cdp_supported = bool(details.get("cdp_supported"))
+    cdp_neighbors = details.get("cdp_neighbors") if cdp_supported else []
+    if not isinstance(cdp_neighbors, list):
+        cdp_neighbors = []
 
     status_result = await session.execute(
         select(DeviceStatus).where(DeviceStatus.device_id == device_id)
@@ -899,12 +912,13 @@ async def refresh_device_clients(device_id: int, session: AsyncSession = Depends
     if status is None:
         status = DeviceStatus(device_id=device_id, status="UNKNOWN", fail_count=0)
         session.add(status)
-    status.client_count = count
+    status.client_count = details.get("client_count")
     status.client_count_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    status.ap_cdp_data = json.dumps({"supported": cdp_supported, "neighbors": cdp_neighbors})
     await session.commit()
 
     return {
-        "message": "Client count updated",
+        "message": "AP details updated",
         "elapsed_s": elapsed,
         "device": _device_to_dict(device, status),
     }

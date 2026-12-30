@@ -1,6 +1,13 @@
-"""Tests for core/device_cache.py — CachedDevice dataclass."""
+"""Tests for core/device_cache.py — CachedDevice dataclass and DB sync."""
 from datetime import datetime
-from core.device_cache import CachedDevice
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from core.device_cache import CachedDevice, DeviceCache
+from database.models import Base, Device, DeviceStatus
 
 
 def test_cached_device_defaults():
@@ -47,3 +54,177 @@ def test_cached_device_status_fields():
     assert dev.packet_loss == 0.05
     assert dev.last_seen == now
     assert dev.enabled is False
+
+
+async def _make_cache_db(tmp_path):
+    db_url = "sqlite+aiosqlite:///" + (tmp_path / "device_cache.db").as_posix()
+    engine = create_async_engine(db_url)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    return engine, session_factory
+
+
+@pytest.mark.asyncio
+async def test_load_from_db_maps_status_without_loading_large_text(tmp_path):
+    engine, session_factory = await _make_cache_db(tmp_path)
+    try:
+        seen = datetime(2026, 7, 21, 12, 0, 0)
+        async with session_factory() as session:
+            with_status = Device(
+                name="CoreSwitch", ip_address="10.0.0.1", device_type="Switch",
+                check_interval=30, enabled=True,
+                latency_threshold_ms=500.0, packet_loss_threshold=0.5,
+            )
+            no_status = Device(
+                name="Lonely", ip_address="10.0.0.2", device_type="Switch",
+                check_interval=0, enabled=False,
+                latency_threshold_ms=None, packet_loss_threshold=None,
+            )
+            session.add_all([with_status, no_status])
+            await session.flush()
+            session.add(DeviceStatus(
+                device_id=with_status.id, status="ONLINE", fail_count=2,
+                recovery_count=3, latency_ms=12.5, packet_loss=0.25,
+                last_seen=seen, offline_since=None,
+                sys_descr="x" * 5000, snmp_custom_data='{"big": true}',
+                ap_cdp_data='{"supported": true, "neighbors": []}',
+            ))
+            await session.commit()
+            with_id, lonely_id = with_status.id, no_status.id
+
+        statements = []
+
+        def _capture(_conn, _cursor, statement, *_args):
+            statements.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", _capture)
+        cache = DeviceCache()
+        with patch("database.session.async_session", session_factory):
+            await cache.load_from_db()
+
+        assert cache.loaded is True
+        dev = await cache.get_device(with_id)
+        assert dev.name == "CoreSwitch"
+        assert dev.check_interval == 30
+        assert dev.enabled is True
+        assert dev.latency_threshold_ms == 500.0
+        assert dev.packet_loss_threshold == 0.5
+        assert dev.status == "ONLINE"
+        assert dev.latency_ms == 12.5
+        assert dev.packet_loss == 0.25
+        assert dev.fail_count == 2
+        assert dev.recovery_count == 3
+        assert dev.last_seen == seen
+
+        lonely = await cache.get_device(lonely_id)
+        assert lonely.status == "UNKNOWN"
+        assert lonely.check_interval == 60
+        assert lonely.enabled is False
+        assert lonely.latency_threshold_ms == 200.0
+        assert lonely.packet_loss_threshold == 0.20
+        assert lonely.fail_count == 0
+
+        # Large text status columns are never fetched into the cache.
+        load_sql = "\n".join(statements)
+        assert "sys_descr" not in load_sql
+        assert "snmp_custom_data" not in load_sql
+        assert "ap_cdp_data" not in load_sql
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_refresh_from_db_updates_metadata_keeps_live_status_and_adds_new(tmp_path):
+    engine, session_factory = await _make_cache_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            existing = Device(
+                name="OldName", ip_address="10.0.0.1", device_type="Switch",
+                check_interval=60, enabled=True,
+            )
+            removed = Device(
+                name="Gone", ip_address="10.0.0.9", device_type="Switch",
+                check_interval=60, enabled=True,
+            )
+            session.add_all([existing, removed])
+            await session.flush()
+            session.add_all([
+                DeviceStatus(
+                    device_id=existing.id, status="ONLINE", fail_count=0,
+                    latency_ms=5.0, recovery_count=0,
+                    sys_descr="x" * 5000,
+                ),
+                DeviceStatus(device_id=removed.id, status="ONLINE", fail_count=0),
+            ])
+            await session.commit()
+            existing_id, removed_id = existing.id, removed.id
+
+        cache = DeviceCache()
+        with patch("database.session.async_session", session_factory):
+            await cache.load_from_db()
+
+        # Simulate live ping state held only in memory.
+        live = await cache.get_device(existing_id)
+        live.status = "OFFLINE"
+        live.latency_ms = 99.0
+        live.fail_count = 4
+        live.recovery_count = 1
+
+        async with session_factory() as session:
+            db_existing = await session.get(Device, existing_id)
+            db_existing.name = "NewName"
+            db_existing.ip_address = "10.0.0.11"
+            db_existing.check_interval = 120
+            db_existing.enabled = False
+            db_removed = await session.get(Device, removed_id)
+            await session.delete(db_removed)
+            added = Device(
+                name="Added", ip_address="10.0.0.3", device_type="Access Point",
+                check_interval=120, enabled=True,
+            )
+            session.add(added)
+            await session.flush()
+            session.add(DeviceStatus(
+                device_id=added.id, status="PAUSED", fail_count=1,
+                recovery_count=2, sys_descr="x" * 5000,
+            ))
+            await session.commit()
+            added_id = added.id
+
+        statements = []
+
+        def _capture(_conn, _cursor, statement, *_args):
+            statements.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", _capture)
+        with patch("database.session.async_session", session_factory):
+            await cache.refresh_from_db()
+
+        updated = await cache.get_device(existing_id)
+        assert updated.name == "NewName"
+        assert updated.ip_address == "10.0.0.11"
+        assert updated.check_interval == 120
+        assert updated.enabled is False
+        # In-memory live status is preserved across the refresh.
+        assert updated.status == "OFFLINE"
+        assert updated.latency_ms == 99.0
+        assert updated.fail_count == 4
+        assert updated.recovery_count == 1
+
+        assert await cache.get_device(removed_id) is None
+        new_dev = await cache.get_device(added_id)
+        assert new_dev.name == "Added"
+        assert new_dev.status == "PAUSED"
+        assert new_dev.fail_count == 1
+        assert new_dev.recovery_count == 2
+
+        # The 30-second refresh never fetches full status text, and only
+        # queries DeviceStatus rows for devices newly discovered in this pass.
+        refresh_sql = "\n".join(statements)
+        assert "sys_descr" not in refresh_sql
+        assert "snmp_custom_data" not in refresh_sql
+        assert "ap_cdp_data" not in refresh_sql
+        assert "device_status" in refresh_sql
+    finally:
+        await engine.dispose()

@@ -69,31 +69,53 @@ class DeviceCache:
 
         async with self.lock:
             async with async_session() as session:
-                stmt = select(Device, DeviceStatus).outerjoin(
-                    DeviceStatus, Device.id == DeviceStatus.device_id
+                # Select only the columns the cache needs. Loading full ORM
+                # rows would pull large status text (sys_descr, snmp_custom_data,
+                # ap_cdp_data, ...) that the cache never reads.
+                stmt = (
+                    select(
+                        Device.id,
+                        Device.name,
+                        Device.ip_address,
+                        Device.check_interval,
+                        Device.enabled,
+                        Device.latency_threshold_ms,
+                        Device.packet_loss_threshold,
+                        DeviceStatus.status,
+                        DeviceStatus.latency_ms,
+                        DeviceStatus.packet_loss,
+                        DeviceStatus.last_seen,
+                        DeviceStatus.offline_since,
+                        DeviceStatus.fail_count,
+                        DeviceStatus.recovery_count,
+                    )
+                    .select_from(Device)
+                    .outerjoin(DeviceStatus, Device.id == DeviceStatus.device_id)
                 )
                 result = await session.execute(stmt)
 
                 self._devices.clear()
-                for device, status in result:
+                for row in result.mappings():
+                    interval = row["check_interval"]
                     cached = CachedDevice(
-                        id=device.id,
-                        name=device.name,
-                        ip_address=device.ip_address,
-                        check_interval=device.check_interval if device.check_interval and device.check_interval > 0 else 60,
-                        enabled=device.enabled,
-                        latency_threshold_ms=device.latency_threshold_ms or 200.0,
-                        packet_loss_threshold=device.packet_loss_threshold or 0.20,
+                        id=row["id"],
+                        name=row["name"],
+                        ip_address=row["ip_address"],
+                        check_interval=interval if interval and interval > 0 else 60,
+                        enabled=row["enabled"],
+                        latency_threshold_ms=row["latency_threshold_ms"] or 200.0,
+                        packet_loss_threshold=row["packet_loss_threshold"] or 0.20,
                     )
-                    if status:
-                        cached.status = status.status or "UNKNOWN"
-                        cached.latency_ms = status.latency_ms or 0.0
-                        cached.packet_loss = status.packet_loss or 0.0
-                        cached.last_seen = status.last_seen
-                        cached.offline_since = status.offline_since
-                        cached.fail_count = status.fail_count or 0
-                        cached.recovery_count = status.recovery_count or 0
-                    self._devices[device.id] = cached
+                    # Defaults match the fallbacks below, so this is equivalent
+                    # whether or not a DeviceStatus row exists.
+                    cached.status = row["status"] or "UNKNOWN"
+                    cached.latency_ms = row["latency_ms"] or 0.0
+                    cached.packet_loss = row["packet_loss"] or 0.0
+                    cached.last_seen = row["last_seen"]
+                    cached.offline_since = row["offline_since"]
+                    cached.fail_count = row["fail_count"] or 0
+                    cached.recovery_count = row["recovery_count"] or 0
+                    self._devices[row["id"]] = cached
 
                 self._loaded = True
                 logger.info(f"Device cache loaded: {len(self._devices)} devices")
@@ -110,39 +132,68 @@ class DeviceCache:
 
         async with self.lock:
             async with async_session() as session:
-                stmt = select(Device, DeviceStatus).outerjoin(
-                    DeviceStatus, Device.id == DeviceStatus.device_id
+                # Metadata columns only: existing devices keep their in-memory
+                # live status, and DeviceStatus rows are fetched just for
+                # devices first seen during this refresh.
+                stmt = select(
+                    Device.id,
+                    Device.name,
+                    Device.ip_address,
+                    Device.check_interval,
+                    Device.enabled,
+                    Device.latency_threshold_ms,
+                    Device.packet_loss_threshold,
                 )
                 result = await session.execute(stmt)
 
                 db_ids = set()
-                for device, status in result:
-                    db_ids.add(device.id)
-                    if device.id in self._devices:
+                new_rows = []
+                for row in result.mappings():
+                    device_id = row["id"]
+                    db_ids.add(device_id)
+                    cached = self._devices.get(device_id)
+                    if cached is not None:
                         # Update metadata only, keep live status
-                        cached = self._devices[device.id]
-                        cached.name = device.name
-                        cached.ip_address = device.ip_address
-                        cached.check_interval = device.check_interval if device.check_interval and device.check_interval > 0 else 60
-                        cached.enabled = device.enabled
-                        cached.latency_threshold_ms = device.latency_threshold_ms or 200.0
-                        cached.packet_loss_threshold = device.packet_loss_threshold or 0.20
+                        interval = row["check_interval"]
+                        cached.name = row["name"]
+                        cached.ip_address = row["ip_address"]
+                        cached.check_interval = interval if interval and interval > 0 else 60
+                        cached.enabled = row["enabled"]
+                        cached.latency_threshold_ms = row["latency_threshold_ms"] or 200.0
+                        cached.packet_loss_threshold = row["packet_loss_threshold"] or 0.20
                     else:
-                        # New device added
+                        new_rows.append(row)
+
+                if new_rows:
+                    new_ids = [row["id"] for row in new_rows]
+                    status_result = await session.execute(
+                        select(
+                            DeviceStatus.device_id,
+                            DeviceStatus.status,
+                            DeviceStatus.fail_count,
+                            DeviceStatus.recovery_count,
+                        ).where(DeviceStatus.device_id.in_(new_ids))
+                    )
+                    status_by_id = {
+                        row["device_id"]: row for row in status_result.mappings()
+                    }
+                    for row in new_rows:
+                        interval = row["check_interval"]
                         cached = CachedDevice(
-                            id=device.id,
-                            name=device.name,
-                            ip_address=device.ip_address,
-                            check_interval=device.check_interval if device.check_interval and device.check_interval > 0 else 60,
-                            enabled=device.enabled,
-                            latency_threshold_ms=device.latency_threshold_ms or 200.0,
-                            packet_loss_threshold=device.packet_loss_threshold or 0.20,
+                            id=row["id"],
+                            name=row["name"],
+                            ip_address=row["ip_address"],
+                            check_interval=interval if interval and interval > 0 else 60,
+                            enabled=row["enabled"],
+                            latency_threshold_ms=row["latency_threshold_ms"] or 200.0,
+                            packet_loss_threshold=row["packet_loss_threshold"] or 0.20,
                         )
-                        if status:
-                            cached.status = status.status or "UNKNOWN"
-                            cached.fail_count = status.fail_count or 0
-                            cached.recovery_count = status.recovery_count or 0
-                        self._devices[device.id] = cached
+                        status = status_by_id.get(row["id"])
+                        if status is not None:
+                            cached.status = status["status"] or "UNKNOWN"
+                            cached.fail_count = status["fail_count"] or 0
+                            cached.recovery_count = status["recovery_count"] or 0
+                        self._devices[row["id"]] = cached
 
                 # Remove devices that no longer exist in DB
                 stale_ids = set(self._devices.keys()) - db_ids

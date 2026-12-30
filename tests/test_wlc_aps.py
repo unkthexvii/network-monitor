@@ -12,6 +12,7 @@ from core.snmp_engine import (
     _snmp_ip_to_str,
     fetch_wlc_access_points,
     fetch_wlc_ap_client_count,
+    fetch_wlc_ap_details,
     normalize_mac_address,
 )
 
@@ -61,6 +62,19 @@ class FakeIpAddress:
 
     def asOctets(self):
         return bytes(int(part) for part in self.ip.split("."))
+
+
+class FakeMac:
+    """Mimics PySNMP MacAddress (prettyPrint returns colon-separated hex)."""
+
+    def __init__(self, text: str):
+        self.text = text
+
+    def prettyPrint(self):
+        return self.text
+
+    def asOctets(self):
+        return bytes(int(part, 16) for part in self.text.split(":"))
 
 
 def _col(column, rows):
@@ -123,6 +137,11 @@ def _aireos_responses():
             ("0.17.34.51.68.85", "FOC111"),
             ("170.187.204.221.238.255", "FOC222"),
         ]),
+        _col(se.SNMP_OID_AIREOS_AP_ETHERNET_MAC, [
+            ("0.0.0.0.0.3", FakeMac("00:11:22:33:44:03")),
+            ("0.17.34.51.68.85", FakeMac("aa:bb:cc:00:00:01")),
+            ("170.187.204.221.238.255", RawOctets(bytes([0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x02]))),
+        ]),
         _col(se.SNMP_OID_AIREOS_AP_OPER_STATUS, [
             ("0.0.0.0.0.3", "2"),
             ("0.17.34.51.68.85", "1"),
@@ -141,6 +160,31 @@ def test_aireos_client_count_oid_matches_mib():
     # AIRESPACE-WIRELESS-MIB: bsnAPIfLoadParametersTable ::= { bsnAP 13 },
     # entry .1, bsnAPIfLoadNumOfClients .4 (index: bsnAPDot3MacAddress + slot).
     assert se.SNMP_OID_AIREOS_AP_LOAD_CLIENTS == "1.3.6.1.4.1.14179.2.2.13.1.4"
+
+
+def test_ap_ethernet_mac_and_cdp_oids_match_mibs():
+    # AIRESPACE-WIRELESS-MIB bsnAPEthernetMacAddress (bsnAPEntry .33)
+    assert se.SNMP_OID_AIREOS_AP_ETHERNET_MAC == "1.3.6.1.4.1.14179.2.2.1.1.33"
+    # CISCO-LWAPP-AP-MIB cLApIfMacAddress (cLApEntry .2)
+    assert se.SNMP_OID_IOSXE_AP_IF_MAC == "1.3.6.1.4.1.9.9.513.1.1.1.1.2"
+    # CISCO-LWAPP-CDP-MIB clcCdpApCacheTable entry columns
+    assert se.SNMP_OID_CDP_AP_CACHE_LOCAL_INTERFACE == "1.3.6.1.4.1.9.9.623.1.3.1.1.5"
+    assert se.SNMP_OID_CDP_AP_CACHE_NEIGH_NAME == "1.3.6.1.4.1.9.9.623.1.3.1.1.6"
+    assert se.SNMP_OID_CDP_AP_CACHE_NEIGH_ADDR_TYPE == "1.3.6.1.4.1.9.9.623.1.3.1.1.7"
+    assert se.SNMP_OID_CDP_AP_CACHE_NEIGH_ADDR == "1.3.6.1.4.1.9.9.623.1.3.1.1.8"
+    assert se.SNMP_OID_CDP_AP_CACHE_NEIGH_INTERFACE == "1.3.6.1.4.1.9.9.623.1.3.1.1.9"
+    assert se.SNMP_OID_CDP_AP_CACHE_NEIGH_VERSION == "1.3.6.1.4.1.9.9.623.1.3.1.1.10"
+    assert se.SNMP_OID_CDP_AP_CACHE_PLATFORM == "1.3.6.1.4.1.9.9.623.1.3.1.1.12"
+
+
+def test_snmp_mac_to_str_formats_values_and_rejects_zero():
+    assert se._snmp_mac_to_str(FakeMac("aa:bb:cc:dd:ee:ff")) == "AA:BB:CC:DD:EE:FF"
+    assert se._snmp_mac_to_str(RawOctets(bytes([0, 17, 34, 51, 68, 85]))) == "00:11:22:33:44:55"
+    assert se._snmp_mac_to_str("aabb.ccdd.eeff") == "AA:BB:CC:DD:EE:FF"
+    assert se._snmp_mac_to_str(FakeMac("00:00:00:00:00:00")) is None
+    assert se._snmp_mac_to_str(RawOctets(bytes(6))) is None
+    assert se._snmp_mac_to_str(None) is None
+    assert se._snmp_mac_to_str(FakeMac("not-a-mac")) is None
 
 
 def test_normalize_mac_address_formats():
@@ -197,7 +241,7 @@ async def test_wlc_identity_uses_single_oid_gets_and_tolerates_sysname_failure()
     assert se.SNMP_OID_SYSNAME not in repr(get_calls[0][4])
     assert se.SNMP_OID_SYSNAME in repr(get_calls[1][4])
     # sysDescr alone ("Cisco Controller") still hints AireOS, so its table is first.
-    assert len(calls) == 6
+    assert len(calls) == 7
     assert [ap["name"] for ap in aps] == ["AP-Lobby", "AP-Warehouse"]
 
 
@@ -209,10 +253,11 @@ async def test_fetch_wlc_aps_aireos_filters_and_joins_clients():
             patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
         aps = await fetch_wlc_access_points("10.0.0.10", "v2c", community="public")
 
-    assert len(calls) == 6
+    assert len(calls) == 7
     assert [ap["mac"] for ap in aps] == ["00:11:22:33:44:55", "AA:BB:CC:DD:EE:FF"]
     assert aps[0] == {
         "mac": "00:11:22:33:44:55",
+        "ethernet_mac": "AA:BB:CC:00:00:01",
         "name": "AP-Lobby",
         "ip_address": "10.0.0.51",
         "model": "AIR-AP3802I-B-K9",
@@ -221,6 +266,8 @@ async def test_fetch_wlc_aps_aireos_filters_and_joins_clients():
     }
     # L2-mode AP returns 0.0.0.0, which is not a usable monitoring IP.
     assert aps[1]["ip_address"] is None
+    # Ethernet MAC from a plain octet-string value is normalized too.
+    assert aps[1]["ethernet_mac"] == "AA:BB:CC:00:00:02"
     # A reported 0 is a real zero, not "unavailable".
     assert aps[1]["client_count"] == 0
     # The disassociating AP (status 2) and its 9 clients are excluded.
@@ -244,6 +291,10 @@ async def test_fetch_wlc_aps_iosxe_fallback_and_ip_formats():
             ("0.17.34.51.68.85", RawOctets(bytes([10, 0, 0, 61]))),
             ("0.17.34.51.68.102", RawOctets(bytes(range(16)))),
         ]),
+        _col(se.SNMP_OID_IOSXE_AP_IF_MAC, [
+            ("0.17.34.51.68.85", FakeMac("aa:bb:cc:dd:ee:85")),
+            ("0.17.34.51.68.102", FakeMac("aa:bb:cc:dd:ee:86")),
+        ]),
         _col(se.SNMP_OID_IOSXE_AP_ACTIVE_CLIENTS, [
             ("0.17.34.51.68.85", "0"),
         ]),
@@ -254,10 +305,11 @@ async def test_fetch_wlc_aps_iosxe_fallback_and_ip_formats():
             patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
         aps = await fetch_wlc_access_points("10.0.0.11", "v2c", community="public")
 
-    assert len(calls) == 5
+    assert len(calls) == 6
     assert aps == [
         {
             "mac": "00:11:22:33:44:55",
+            "ethernet_mac": "AA:BB:CC:DD:EE:85",
             "name": "AP-9800-1",
             "ip_address": "10.0.0.61",
             "model": None,
@@ -266,6 +318,7 @@ async def test_fetch_wlc_aps_iosxe_fallback_and_ip_formats():
         },
         {
             "mac": "00:11:22:33:44:66",
+            "ethernet_mac": "AA:BB:CC:DD:EE:86",
             "name": "AP-9800-2",
             "ip_address": None,  # IPv6 address type is skipped
             "model": None,
@@ -275,9 +328,8 @@ async def test_fetch_wlc_aps_iosxe_fallback_and_ip_formats():
     ]
 
 
-@pytest.mark.asyncio
-async def test_fetch_wlc_aps_arubaos_sums_radios_and_filters_down():
-    responses = [
+def _arubaos_responses():
+    return [
         _col(se.SNMP_OID_ARUBAOS_AP_NAME, [
             ("0.17.34.51.68.85", "AP-Aruba-1"),
             ("0.17.34.51.68.102", "AP-Aruba-Down"),
@@ -309,7 +361,11 @@ async def test_fetch_wlc_aps_arubaos_sums_radios_and_filters_down():
             ("0.17.34.51.68.102.0", "8"),
         ]),
     ]
-    bulk, calls = _bulk_sequence(responses)
+
+
+@pytest.mark.asyncio
+async def test_fetch_wlc_aps_arubaos_sums_radios_and_filters_down():
+    bulk, calls = _bulk_sequence(_arubaos_responses())
     with patch("core.snmp_engine.getCmd", side_effect=_sys_get_cmd("ArubaOS (MODEL: 7210)")), \
             patch("core.snmp_engine.bulkCmd", side_effect=bulk), \
             patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
@@ -319,6 +375,7 @@ async def test_fetch_wlc_aps_arubaos_sums_radios_and_filters_down():
     assert [ap["mac"] for ap in aps] == ["00:11:22:33:44:55", "00:11:22:33:44:67"]
     assert aps[0] == {
         "mac": "00:11:22:33:44:55",
+        "ethernet_mac": "00:11:22:33:44:55",  # Aruba indexes APs by Ethernet MAC
         "name": "AP-Aruba-1",
         "ip_address": "10.0.0.71",
         "model": "AP-535",
@@ -374,6 +431,8 @@ async def test_fetch_wlc_aps_aruba_instant_handles_missing_status_rows():
     assert aps[0]["client_count"] == 4
     assert aps[0]["serial_number"] == "S2"
     # Empty AP name falls back to the MAC; missing status row does not exclude it.
+    assert aps[0]["ethernet_mac"] == "00:11:22:33:44:66"
+    assert aps[1]["ethernet_mac"] == "00:11:22:33:44:67"
     assert aps[1]["client_count"] is None
     assert aps[1]["ip_address"] == "10.0.0.83"
     assert aps[1]["model"] == "AP-305"
@@ -469,3 +528,140 @@ async def test_fetch_wlc_ap_client_count_invalid_mac_skips_query():
     with patch("core.snmp_engine.fetch_wlc_access_points", new=mock_fetch):
         assert await fetch_wlc_ap_client_count("10.0.0.10", "v2c", "bogus", community="public") is None
     mock_fetch.assert_not_awaited()
+
+
+def _cdp_responses(entries):
+    """Build the seven CDP cache column walks from (index, fields) entries."""
+    columns = [
+        (se.SNMP_OID_CDP_AP_CACHE_NEIGH_NAME, "name"),
+        (se.SNMP_OID_CDP_AP_CACHE_LOCAL_INTERFACE, "local_interface"),
+        (se.SNMP_OID_CDP_AP_CACHE_NEIGH_ADDR_TYPE, "addr_type"),
+        (se.SNMP_OID_CDP_AP_CACHE_NEIGH_ADDR, "addr"),
+        (se.SNMP_OID_CDP_AP_CACHE_NEIGH_INTERFACE, "port"),
+        (se.SNMP_OID_CDP_AP_CACHE_PLATFORM, "platform"),
+        (se.SNMP_OID_CDP_AP_CACHE_NEIGH_VERSION, "version"),
+    ]
+    return [
+        _col(oid, [(suffix, item[key]) for suffix, item in entries if key in item])
+        for oid, key in columns
+    ]
+
+
+@pytest.mark.asyncio
+async def test_fetch_wlc_cdp_neighbors_joins_columns_and_filters_by_ap():
+    ok_key = "0.17.34.51.68.85.1"
+    other_key = "0.17.34.51.68.102.1"
+    responses = _cdp_responses([
+        (ok_key, {
+            "name": "CORE-SW1", "local_interface": "5", "addr_type": "1",
+            "addr": RawOctets(bytes([10, 0, 0, 2])), "port": "GigabitEthernet1/0/12",
+            "platform": "cisco WS-C3750X-48P", "version": "Cisco IOS Software, C3750X",
+        }),
+        (other_key, {
+            "name": "OTHER-SW", "local_interface": "7", "addr_type": "1",
+            "addr": RawOctets(bytes([10, 0, 0, 3])), "port": "GigabitEthernet1/0/13",
+            "platform": "cisco WS-C2960", "version": "Cisco IOS Software, C2960",
+        }),
+    ])
+    bulk, calls = _bulk_sequence(responses)
+    auth_data = se._build_snmp_auth_data("10.0.0.10", "v2c", community="public")
+    with patch("core.snmp_engine.bulkCmd", side_effect=bulk):
+        neighbors = await se._fetch_wlc_cdp_neighbors(
+            MagicMock(), auth_data, "10.0.0.10", target_mac="00:11:22:33:44:55",
+        )
+
+    assert len(calls) == 7
+    assert neighbors == [{
+        "name": "CORE-SW1",
+        "ip_address": "10.0.0.2",
+        "port": "GigabitEthernet1/0/12",
+        "platform": "cisco WS-C3750X-48P",
+        "version": "Cisco IOS Software, C3750X",
+        "local_interface": 5,
+    }]
+
+
+@pytest.mark.asyncio
+async def test_fetch_wlc_ap_details_includes_ethernet_mac_and_cdp():
+    cdp_key = "0.17.34.51.68.85.1"
+    cdp = _cdp_responses([
+        (cdp_key, {
+            "name": "CORE-SW1", "local_interface": "3", "addr_type": "1",
+            "addr": FakeIpAddress("10.0.0.2"), "port": "Gi1/0/12",
+            "platform": "Cisco Catalyst 3750X", "version": "15.2(4)E",
+        }),
+    ])
+    bulk, calls = _bulk_sequence(_aireos_responses() + cdp)
+    with patch("core.snmp_engine.getCmd", side_effect=_sys_get_cmd("Cisco Controller")), \
+            patch("core.snmp_engine.bulkCmd", side_effect=bulk), \
+            patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
+        details = await fetch_wlc_ap_details(
+            "10.0.0.10", "v2c", "00:11:22:33:44:55", community="public",
+        )
+
+    assert len(calls) == 14  # 7 AireOS AP columns + 7 CDP cache columns
+    assert details == {
+        "mac": "00:11:22:33:44:55",
+        "ethernet_mac": "AA:BB:CC:00:00:01",
+        "client_count": 7,
+        "cdp_supported": True,
+        "cdp_neighbors": [{
+            "name": "CORE-SW1",
+            "ip_address": "10.0.0.2",
+            "port": "Gi1/0/12",
+            "platform": "Cisco Catalyst 3750X",
+            "version": "15.2(4)E",
+            "local_interface": 3,
+        }],
+    }
+
+
+@pytest.mark.asyncio
+async def test_fetch_wlc_ap_details_aruba_marks_cdp_unsupported():
+    bulk, calls = _bulk_sequence(_arubaos_responses())
+    with patch("core.snmp_engine.getCmd", side_effect=_sys_get_cmd("ArubaOS (MODEL: 7210)")), \
+            patch("core.snmp_engine.bulkCmd", side_effect=bulk), \
+            patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
+        details = await fetch_wlc_ap_details(
+            "10.0.0.12", "v2c", "00:11:22:33:44:55", community="public",
+        )
+
+    assert len(calls) == 6  # Aruba columns only; CDP cache is never walked
+    assert details == {
+        "mac": "00:11:22:33:44:55",
+        "ethernet_mac": "00:11:22:33:44:55",
+        "client_count": 7,
+        "cdp_supported": False,
+        "cdp_neighbors": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_fetch_wlc_ap_details_handles_absent_cdp_table():
+    responses = _aireos_responses() + [[]]  # CDP cache primary column absent
+    bulk, calls = _bulk_sequence(responses)
+    with patch("core.snmp_engine.getCmd", side_effect=_sys_get_cmd("Cisco Controller")), \
+            patch("core.snmp_engine.bulkCmd", side_effect=bulk), \
+            patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
+        details = await fetch_wlc_ap_details(
+            "10.0.0.10", "v2c", "00:11:22:33:44:55", community="public",
+        )
+
+    assert len(calls) == 8  # 7 AP columns + 1 empty CDP primary walk
+    assert details["cdp_supported"] is True
+    assert details["cdp_neighbors"] == []
+    assert details["client_count"] == 7
+
+
+@pytest.mark.asyncio
+async def test_fetch_wlc_ap_details_returns_none_for_missing_ap():
+    bulk, calls = _bulk_sequence(_aireos_responses())
+    with patch("core.snmp_engine.getCmd", side_effect=_sys_get_cmd("Cisco Controller")), \
+            patch("core.snmp_engine.bulkCmd", side_effect=bulk), \
+            patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
+        details = await fetch_wlc_ap_details(
+            "10.0.0.10", "v2c", "00:11:22:33:44:99", community="public",
+        )
+
+    assert details is None
+    assert len(calls) == 7  # no CDP walk when the AP is not listed

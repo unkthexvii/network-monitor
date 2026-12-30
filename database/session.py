@@ -52,13 +52,13 @@ async def init_db():
     _ALLOWED_DEVICE_COLS = {
         "remark", "snmp_version", "snmp_community", "snmp_v3_user",
         "snmp_v3_auth", "snmp_v3_priv", "site", "location", "rack",
-        "vendor", "model", "wlc_device_id", "ap_mac", "created_at",
-        "updated_at",
+        "vendor", "model", "wlc_device_id", "ap_mac", "ap_ethernet_mac",
+        "created_at", "updated_at",
     }
     _ALLOWED_STATUS_COLS = {
         "last_seen", "offline_since", "sys_name", "sys_contact",
         "sys_location", "sys_descr", "sys_uptime", "recovery_count",
-        "client_count", "client_count_updated_at", "ap_count",
+        "client_count", "client_count_updated_at", "ap_cdp_data", "ap_count",
         "serial_number", "snmp_custom_data", "snmp_updated_at",
     }
 
@@ -82,6 +82,7 @@ async def init_db():
         "model VARCHAR",
         "wlc_device_id INTEGER",
         "ap_mac VARCHAR",
+        "ap_ethernet_mac VARCHAR",
         "created_at DATETIME",
         "updated_at DATETIME"
     ]
@@ -96,6 +97,7 @@ async def init_db():
         "recovery_count INTEGER DEFAULT 0",
         "client_count INTEGER",
         "client_count_updated_at DATETIME",
+        "ap_cdp_data VARCHAR",
         "ap_count INTEGER",
         "serial_number VARCHAR",
         "snmp_custom_data VARCHAR",

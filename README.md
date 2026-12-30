@@ -87,13 +87,13 @@ SNMP is fetched on demand: open the device's detail panel and click **Refresh** 
 ### 4. Import APs from WLC (Optional)
 1. Go to **Device Management** → **Import APs from WLC**
 2. Select a monitored wireless controller from the list (its saved SNMP settings are reused automatically), or choose **Other / new WLC** and enter its IP address and SNMP credentials (v2c community or v3 user/auth/priv)
-3. Click **Fetch Access Points** — the controller's associated APs are listed with their current client count
+3. Click **Fetch Access Points** — the controller's associated APs are listed with their current client count and reported Ethernet/radio MAC addresses
 4. Tick the APs to import (already-monitored APs are disabled), optionally set a shared Site/Location/Rack
 5. Click **Import Selected APs**
 
 Supported controllers: Cisco AireOS (including 4400 series), Cisco Catalyst 9800 (IOS-XE), ArubaOS controllers, and Aruba Instant. The WLC is added (or updated) as a device with the entered SNMP settings (reused settings are kept as-is), and each imported AP is added as a ping-only **Access Point** (no SNMP credentials are copied to the APs). When a WLC is deleted, its imported APs stay monitored but become unlinked.
 
-Each imported AP shows a **Wireless Clients** block in its detail panel with the last known client count and fetch time, plus the linked controller's name and IP. Click **Refresh** there to query the linked controller on demand — nothing is polled in the background. If the controller does not report a count for that AP, the count is shown as `—` (never a fake `0`).
+Each imported AP shows an **AP Details via WLC** block in its detail panel with the last known client MAC count and fetch time, the controller lookup (radio) MAC, the AP's Ethernet MAC (when reported by the controller), the linked controller's name and IP, and the cached CDP neighbor (name, IP, port, platform, version) reported by the controller. Click **Refresh** there to query the linked controller on demand — nothing is polled in the background. If the controller does not report a count for that AP, the count is shown as `—` (never a fake `0`). CDP neighbors are fetched from Cisco WLCs only; Aruba controllers show that CDP is not reported.
 
 A wireless controller's detail panel lists its **Imported Access Points** (name, IP/MAC, status, last known client count). Click any row to open that AP's detail; a **Back to <controller>** button at the top of the panel returns to the WLC. The drill-down history clears when the panel is closed. Only APs imported from the controller are linked; already-monitored APs skipped during import stay unlinked.
 

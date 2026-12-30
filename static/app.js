@@ -1539,8 +1539,47 @@
         }
     }
 
-    // Wireless client block for APs imported from a WLC. Shows the last stored
-    // snapshot only — never queries the controller when the panel opens.
+    // Cached CDP neighbor detail for an AP, as last reported by its WLC.
+    function renderApCdpDetails(dev) {
+        const el = document.getElementById('detailApCdp');
+        if (!el) return;
+        const data = dev && dev.ap_cdp_data;
+        if (!data || typeof data !== 'object') {
+            el.innerHTML = '<span class="fst-italic">No CDP data fetched yet. Refresh to query the linked WLC.</span>';
+            return;
+        }
+        if (data.supported === false) {
+            el.innerHTML = '<span class="fst-italic">CDP neighbors are only reported by Cisco WLCs.</span>';
+            return;
+        }
+        const neighbors = Array.isArray(data.neighbors) ? data.neighbors : [];
+        if (!neighbors.length) {
+            el.innerHTML = '<span class="fst-italic">No CDP neighbor reported for this AP.</span>';
+            return;
+        }
+        el.innerHTML = neighbors.map((n, idx) => {
+            if (!n || typeof n !== 'object') return '';
+            const rows = [];
+            if (snmpHasValue(n.ip_address)) rows.push(['IP', n.ip_address]);
+            if (snmpHasValue(n.port)) rows.push(['Port', n.port]);
+            if (snmpHasValue(n.local_interface)) rows.push(['AP port index', n.local_interface]);
+            if (snmpHasValue(n.platform)) rows.push(['Platform', n.platform]);
+            if (snmpHasValue(n.version)) rows.push(['Version', n.version]);
+            const detailHtml = rows.map(([label, val]) =>
+                `<div><span class="text-secondary">${escapeHtml(label)}:</span> <span class="text-white"${label === 'Version' ? ' style="word-break: break-word;"' : ''}>${escapeHtml(String(val))}</span></div>`
+            ).join('');
+            const style = idx === neighbors.length - 1
+                ? ''
+                : 'border-bottom: 1px solid #1f1f1f; padding-bottom: 0.5rem; margin-bottom: 0.5rem;';
+            return `<div style="${style}">
+                <div class="text-white fw-semibold">${escapeHtml(n.name || 'CDP Neighbor')}</div>
+                ${detailHtml}
+            </div>`;
+        }).join('');
+    }
+
+    // Wireless AP detail block for APs imported from a WLC. Shows the last
+    // stored snapshot only — never queries the controller when the panel opens.
     function renderApClientsDetails(dev) {
         const section = document.getElementById('apClientsSection');
         if (!section) return;
@@ -1568,7 +1607,12 @@
         }
         if (infoEl) {
             const wlc = (window.allDevices || []).find(d => d.id === dev.wlc_device_id);
-            let info = 'AP MAC: <span style="font-family: monospace;">' + escapeHtml(dev.ap_mac) + '</span>';
+            let info = 'Radio MAC: <span style="font-family: monospace;">' + escapeHtml(dev.ap_mac) + '</span>';
+            if (snmpHasValue(dev.ap_ethernet_mac)) {
+                info += '<br>Ethernet MAC: <span style="font-family: monospace;">' + escapeHtml(dev.ap_ethernet_mac) + '</span>';
+            } else {
+                info += '<br>Ethernet MAC: <span class="fst-italic">not fetched</span>';
+            }
             if (wlc) {
                 const wlcName = wlc.name || '';
                 const wlcIp = wlc.ip_address || '';
@@ -1581,6 +1625,7 @@
             }
             infoEl.innerHTML = info;
         }
+        renderApCdpDetails(dev);
     }
 
     // Access points imported from a WLC. Loads the linked AP list from the
@@ -1619,7 +1664,7 @@
                     const enc = encodeURIComponent(JSON.stringify(ap));
                     const clients = snmpHasValue(ap.client_count) ? snmpFormatCount(ap.client_count) + ' clients' : '';
                     const border = idx === aps.length - 1 ? 'none' : '1px solid #1f1f1f';
-                    const sub = [ap.ip_address, ap.ap_mac].filter(Boolean).join(' \u00b7 ');
+                    const sub = [ap.ip_address, ap.ap_ethernet_mac || ap.ap_mac].filter(Boolean).join(' \u00b7 ');
                     return `<div class="d-flex justify-content-between align-items-center gap-2 py-2 px-1" data-action="open-device" data-device="${escapeHtml(enc)}" data-detail-push="1" title="Open AP details" style="cursor: pointer; border-bottom: ${border};">
                         <div style="min-width: 0;">
                             <div class="text-white text-truncate">${escapeHtml(ap.name || ap.ip_address || 'Access Point')}</div>
@@ -2080,11 +2125,16 @@
                         badge = ' <span class="badge bg-warning bg-opacity-25 text-warning border border-warning" style="font-size: 0.65rem;">No IP</span>';
                     }
                     const clients = snmpHasValue(ap.client_count) ? snmpFormatCount(ap.client_count) : '\u2014';
+                    const ethMac = ap.ethernet_mac || '';
+                    const radioMac = ap.mac || '';
+                    const macCell = (ethMac && radioMac && ethMac !== radioMac)
+                        ? `<div class="text-white" style="font-family: monospace; font-size: 0.78rem;">${escapeHtml(ethMac)}</div><div class="text-secondary" style="font-family: monospace; font-size: 0.68rem;">radio: ${escapeHtml(radioMac)}</div>`
+                        : `<span class="text-secondary" style="font-family: monospace; font-size: 0.78rem;">${escapeHtml(ethMac || radioMac || '\u2014')}</span>`;
                     return `<tr>
                         <td class="ps-3 border-secondary"><input class="form-check-input wlc-ap-checkbox bg-transparent border-secondary shadow-none" type="checkbox" data-idx="${idx}" ${locked ? 'disabled' : ''}></td>
                         <td class="text-white border-secondary">${escapeHtml(ap.name || ap.mac || 'Unknown')}${badge}</td>
                         <td class="text-secondary border-secondary" style="font-family: monospace;">${escapeHtml(ap.ip_address || '\u2014')}</td>
-                        <td class="text-secondary border-secondary" style="font-family: monospace; font-size: 0.78rem;">${escapeHtml(ap.mac || '\u2014')}</td>
+                        <td class="text-secondary border-secondary">${macCell}</td>
                         <td class="text-secondary border-secondary">${escapeHtml(ap.model || '\u2014')}</td>
                         <td class="text-white border-secondary text-end pe-3">${escapeHtml(clients)}</td>
                     </tr>`;
@@ -2717,6 +2767,7 @@
                     rack: document.getElementById('wlcImportRack').value.trim() || null,
                     aps: selected.map(ap => ({
                         mac: ap.mac,
+                        ethernet_mac: ap.ethernet_mac || null,
                         name: ap.name || null,
                         ip_address: ap.ip_address,
                         model: ap.model || null,
