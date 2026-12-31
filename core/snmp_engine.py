@@ -147,6 +147,26 @@ SNMP_OID_LLDP_REM_SYS_DESC = "1.0.8802.1.1.2.1.4.1.1.10"
 # lldpRemManAddrTable column .1 (lldpRemManAddrIfSubtype): walked only to
 # enumerate row indexes, which carry the remote management address.
 SNMP_OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE = "1.0.8802.1.1.2.1.4.2.1.1"
+# Standard bridge MIBs (vendor neutral: switches/bridges) for the on-demand
+# switch port MAC table. Q-BRIDGE-MIB (per-VLAN FDB) is tried first, BRIDGE-MIB
+# is the fallback for agents without Q-BRIDGE.
+# dot1dBaseNumPorts.0: present when BRIDGE-MIB is implemented.
+SNMP_OID_DOT1D_BASE_NUM_PORTS = "1.3.6.1.2.1.17.1.2.0"
+# dot1dBasePortTable column 2 (dot1dBasePortIfIndex): dot1dBasePort -> ifIndex.
+SNMP_OID_DOT1D_BASE_PORT_IFINDEX = "1.3.6.1.2.1.17.1.4.1.2"
+# Q-BRIDGE-MIB dot1qTpFdbTable column 2 (dot1qTpFdbPort); index is
+# dot1qFdbId + 6-octet MAC. The value is a dot1dBasePort number.
+SNMP_OID_DOT1Q_TP_FDB_PORT = "1.3.6.1.2.1.17.7.1.2.2.1.2"
+# BRIDGE-MIB dot1dTpFdbTable column 2 (dot1dTpFdbPort); index is 6-octet MAC.
+SNMP_OID_DOT1D_TP_FDB_PORT = "1.3.6.1.2.1.17.4.3.1.2"
+# IF-MIB interface description/name/alias/operational status, keyed by ifIndex.
+SNMP_OID_IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
+SNMP_OID_IF_OPER_STATUS = "1.3.6.1.2.1.2.2.1.8"
+SNMP_OID_IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
+SNMP_OID_IF_ALIAS = "1.3.6.1.2.1.31.1.1.1.18"
+# IP-MIB ipNetToMediaTable column 2 (ipNetToMediaPhysAddress): ARP cache,
+# index ifIndex + 4-octet IPv4 address, used to add IPs to learned MACs.
+SNMP_OID_IP_NET_TO_MEDIA_PHYS_ADDRESS = "1.3.6.1.2.1.4.22.1.2"
 SNMP_OID_UPS_BATTERY_STATUS = "1.3.6.1.2.1.33.1.2.1.0"
 SNMP_OID_UPS_BATTERY_CHARGE = "1.3.6.1.2.1.33.1.2.4.0"
 SNMP_OID_PRINTER_TONER = "1.3.6.1.2.1.43.11.1.1.9.1.1"
@@ -162,6 +182,9 @@ SNMP_RETRIES = 1
 SNMP_MAX_WLAN_ROWS = 512
 SNMP_MAX_WLC_TABLE_ROWS = 2048
 SNMP_MAX_LLDP_ROWS = 1024
+SNMP_MAX_FDB_ROWS = 4096
+SNMP_MAX_ARP_ROWS = 2048
+SNMP_SWITCH_PORT_MAX_MACS = 128
 SNMP_WLC_BULK_REPETITIONS = 25
 _SNMP_EXCEPTION_CLASSES = ("NoSuchObject", "NoSuchInstance", "EndOfMibView")
 
@@ -319,6 +342,10 @@ class WlcSnmpError(Exception):
 
 class LldpSnmpError(Exception):
     """User-facing error raised when an on-demand LLDP SNMP query fails."""
+
+
+class SwitchPortsSnmpError(Exception):
+    """User-facing error raised when an on-demand bridge FDB query fails."""
 
 
 def normalize_mac_address(value):
@@ -1786,3 +1813,309 @@ async def fetch_lldp_neighbors(device_ip, snmp_version, community=None, v3_user=
         n["local_port_num"],
     ))
     return {"supported": True, "neighbors": neighbors}
+
+# ── Switch port MAC table (BRIDGE-MIB / Q-BRIDGE-MIB, on demand) ────────────
+
+_IF_OPER_STATUS_TEXT = {
+    1: "up",
+    2: "down",
+    3: "testing",
+    4: "unknown",
+    5: "dormant",
+    6: "notPresent",
+    7: "lowerLayerDown",
+}
+
+
+def _natural_port_key(text):
+    """Natural sort key so Gi1/0/2 sorts before Gi1/0/12."""
+    parts = re.split(r"(\d+)", str(text or "").lower())
+    return [(1, int(part)) if part.isdigit() else (0, part) for part in parts]
+
+
+def _mac_from_trailing_octets(suffix):
+    """Normalized unicast MAC from the last 6 octets of an OID index suffix.
+
+    Works for BRIDGE-MIB dot1dTpFdbTable (index = 6-octet MAC) and Q-BRIDGE-MIB
+    dot1qTpFdbTable (index = dot1qFdbId + 6-octet MAC). All-zero and multicast
+    addresses (not endpoint devices) return None.
+    """
+    if not suffix or len(suffix) < 6:
+        return None
+    octets = suffix[-6:]
+    if any(not (0 <= int(octet) <= 255) for octet in octets):
+        return None
+    mac = ":".join(f"{int(octet):02X}" for octet in octets)
+    if mac == "00:00:00:00:00:00" or (int(mac[:2], 16) & 1):
+        return None
+    return mac
+
+
+def _ipv4_from_trailing_octets(suffix):
+    """IPv4 address from the last 4 octets of an OID index suffix."""
+    if not suffix or len(suffix) < 4:
+        return None
+    octets = suffix[-4:]
+    if any(not (0 <= int(octet) <= 255) for octet in octets):
+        return None
+    return _clean_ap_ip(".".join(str(int(octet)) for octet in octets))
+
+
+def _pick_ipv4(addresses):
+    """Deterministically pick one IPv4 address (lowest numeric value)."""
+    if not addresses:
+        return None
+    return min(addresses, key=lambda ip: tuple(int(part) for part in ip.split(".")))
+
+
+def _group_fdb_rows(rows, base_port_map):
+    """Group FDB rows into learned per-port MAC sets.
+
+    Rows with port 0 (self/management addresses in bridge MIBs) and multicast
+    MACs are dropped. Rows are de-duplicated per (interface, MAC) so the same
+    MAC learned in several VLANs (e.g. a trunk) is listed once per port.
+    base_port_map maps dot1dBasePort -> ifIndex; ports missing from it keep
+    if_index None rather than guessing that the bridge port number is an
+    ifIndex.
+    """
+    grouped = {}
+    for suffix, raw_port in rows:
+        port_num = _snmp_int_value(raw_port)
+        if port_num is None or port_num <= 0:
+            continue
+        mac = _mac_from_trailing_octets(suffix)
+        if not mac:
+            continue
+        if base_port_map is not None:
+            # Only trust ifIndex values reported by dot1dBasePortIfIndex; a
+            # bridge port number is not an ifIndex when the map is missing.
+            if_index = base_port_map.get(port_num)
+        else:
+            if_index = port_num
+        key = ("if", if_index) if if_index is not None else ("port", port_num)
+        entry = grouped.get(key)
+        if entry is None:
+            entry = {"if_index": if_index, "port_num": port_num, "macs": set()}
+            grouped[key] = entry
+        entry["macs"].add(mac)
+    return grouped
+
+
+async def fetch_switch_port_macs(device_ip, snmp_version, community=None, v3_user=None,
+                                 v3_auth=None, v3_priv=None, engine=None):
+    """Read learned endpoint MACs per bridge port from any SNMP switch.
+
+    Uses Q-BRIDGE-MIB dot1qTpFdbTable first and falls back to BRIDGE-MIB
+    dot1dTpFdbTable. Returns {"supported": bool, "source": "qbridge"|"bridge"|
+    None, "total_macs": int, "truncated": bool, "ports": [{if_index, name,
+    description, oper_status, mac_count, macs_truncated, macs: [{mac,
+    ip_address}]}]} sorted naturally by port name. MACs are the addresses
+    learned on each port (uplinks list everything behind them); ARP entries
+    enrich MACs with IPv4 addresses. "supported" is False when the agent
+    exposes neither bridge MIB (e.g. it is not a switch). Raises
+    SwitchPortsSnmpError when the device cannot be queried or an FDB walk
+    fails, so a failed refresh never overwrites a stored snapshot.
+    """
+    auth_data = _build_snmp_auth_data(device_ip, snmp_version, community, v3_user, v3_auth, v3_priv)
+    if auth_data is None:
+        raise SwitchPortsSnmpError("SNMP is not enabled or credentials are incomplete")
+    if engine is None:
+        engine = await get_snmp_engine()
+
+    target = UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES)
+    try:
+        _result = await getCmd(
+            engine,
+            auth_data,
+            target,
+            ContextData(),
+            ObjectType(ObjectIdentity(SNMP_OID_DOT1D_BASE_NUM_PORTS)),
+            lookupMib=False,
+        )
+        errorIndication, errorStatus, _errorIndex, varBinds = await _result
+    except Exception as e:
+        logger.info(f"Switch ports probe failed for {device_ip}: {e}")
+        raise SwitchPortsSnmpError(
+            f"Device did not respond to SNMP ({e}) — check IP, credentials and SNMP access"
+        )
+    if errorIndication:
+        logger.info(f"Switch ports probe failed for {device_ip}: {errorIndication}")
+        raise SwitchPortsSnmpError(
+            f"Device did not respond to SNMP ({errorIndication}) — check IP, credentials and SNMP access"
+        )
+    no_such_name_error = False
+    if errorStatus:
+        status_text = getattr(errorStatus, "prettyPrint", lambda: str(errorStatus))()
+        if str(status_text).strip().lower().startswith("nosuchname"):
+            no_such_name_error = True
+        else:
+            logger.info(f"Switch ports probe rejected for {device_ip}: {status_text}")
+            raise SwitchPortsSnmpError(
+                f"Device rejected the SNMP request ({status_text}) — check credentials and SNMP access"
+            )
+    bridge_present = (not no_such_name_error) and any(
+        vb[0].prettyPrint() == SNMP_OID_DOT1D_BASE_NUM_PORTS and not _is_snmp_exception(vb[1])
+        for vb in (varBinds or [])
+    )
+
+    async def _walk(oid, **kwargs):
+        """Walk for switch ports, turning transport failures into an error.
+
+        A failed walk must not look like "no MACs learned": that would silently
+        replace a previously fetched snapshot with an empty table.
+        """
+        try:
+            return await _walk_snmp_column(
+                engine, auth_data, device_ip, oid, raise_errors=True, **kwargs,
+            )
+        except Exception as e:
+            logger.info(f"Switch ports walk failed for {device_ip} ({oid}): {e}")
+            raise SwitchPortsSnmpError(
+                f"Device did not complete the SNMP query ({e}) — check IP, credentials and SNMP access"
+            )
+
+    base_map = None
+
+    async def _base_port_map():
+        nonlocal base_map
+        if base_map is None:
+            rows = await _walk(SNMP_OID_DOT1D_BASE_PORT_IFINDEX, max_rows=SNMP_MAX_WLC_TABLE_ROWS)
+            base_map = {}
+            for suffix, raw_index in rows:
+                if not suffix:
+                    continue
+                if_index = _snmp_int_value(raw_index)
+                if if_index is not None and if_index > 0:
+                    base_map[suffix[0]] = if_index
+        return base_map
+
+    # Prefer the per-VLAN Q-BRIDGE FDB; fall back to BRIDGE-MIB when Q-BRIDGE
+    # is absent or only contains entries that are not learned on a port.
+    selected = {}
+    source = None
+    source_rows = []
+    q_rows = await _walk(SNMP_OID_DOT1Q_TP_FDB_PORT, max_rows=SNMP_MAX_FDB_ROWS)
+    if q_rows:
+        selected = _group_fdb_rows(q_rows, await _base_port_map())
+        if selected:
+            source = "qbridge"
+            source_rows = q_rows
+    d_rows = []
+    if not selected:
+        d_rows = await _walk(SNMP_OID_DOT1D_TP_FDB_PORT, max_rows=SNMP_MAX_FDB_ROWS)
+        if d_rows:
+            grouped = _group_fdb_rows(d_rows, await _base_port_map())
+            if grouped:
+                selected = grouped
+                source = "bridge"
+                source_rows = d_rows
+
+    if not selected:
+        supported = bool(bridge_present or q_rows or d_rows or base_map)
+        return {
+            "supported": supported,
+            "source": None,
+            "total_macs": 0,
+            "truncated": False,
+            "ports": [],
+        }
+
+    async def _walk_best_effort(oid, **kwargs):
+        """Read an enrichment column; names/ARP are nice-to-have, not fatal.
+
+        The FDB snapshot itself is already loaded, so a timeout or
+        unimplemented column here degrades the labels/IPs instead of failing
+        the whole refresh.
+        """
+        try:
+            return await _walk_snmp_column(
+                engine, auth_data, device_ip, oid, raise_errors=True, **kwargs,
+            )
+        except Exception as e:
+            logger.info(f"Switch ports enrichment walk skipped for {device_ip} ({oid}): {e}")
+            return []
+
+    if_name_rows = await _walk_best_effort(SNMP_OID_IF_NAME, max_rows=SNMP_MAX_WLC_TABLE_ROWS)
+    if_descr_rows = await _walk_best_effort(SNMP_OID_IF_DESCR, max_rows=SNMP_MAX_WLC_TABLE_ROWS)
+    if_alias_rows = await _walk_best_effort(SNMP_OID_IF_ALIAS, max_rows=SNMP_MAX_WLC_TABLE_ROWS)
+    if_oper_rows = await _walk_best_effort(SNMP_OID_IF_OPER_STATUS, max_rows=SNMP_MAX_WLC_TABLE_ROWS)
+    arp_rows = await _walk_best_effort(SNMP_OID_IP_NET_TO_MEDIA_PHYS_ADDRESS, max_rows=SNMP_MAX_ARP_ROWS)
+
+    def _if_text_map(rows):
+        result = {}
+        for suffix, val in rows:
+            if not suffix:
+                continue
+            text = _text_or_none(val)
+            if text:
+                result[suffix[0]] = text
+        return result
+
+    if_names = _if_text_map(if_name_rows)
+    if_descrs = _if_text_map(if_descr_rows)
+    if_aliases = _if_text_map(if_alias_rows)
+    if_oper = {}
+    for suffix, val in if_oper_rows:
+        if not suffix:
+            continue
+        code = _snmp_int_value(val)
+        if code is not None:
+            if_oper[suffix[0]] = _IF_OPER_STATUS_TEXT.get(code)
+
+    arp_by_iface_mac = {}
+    arp_by_mac = {}
+    for suffix, raw_mac in arp_rows:
+        if len(suffix) < 5:
+            continue
+        ip = _ipv4_from_trailing_octets(suffix)
+        mac = _snmp_mac_to_str(raw_mac)
+        if not ip or not mac or (int(mac[:2], 16) & 1):
+            continue
+        if_index = int(suffix[0])
+        arp_by_iface_mac.setdefault((if_index, mac), set()).add(ip)
+        arp_by_mac.setdefault(mac, set()).add(ip)
+
+    ports = []
+    total_macs = 0
+    truncated = len(source_rows) >= SNMP_MAX_FDB_ROWS
+    for entry in selected.values():
+        if_index = entry["if_index"]
+        macs = sorted(entry["macs"])
+        total_macs += len(macs)
+        mac_items = []
+        for mac in macs[:SNMP_SWITCH_PORT_MAX_MACS]:
+            ip_address = None
+            if if_index is not None:
+                ip_address = _pick_ipv4(arp_by_iface_mac.get((if_index, mac)))
+            if ip_address is None:
+                ip_address = _pick_ipv4(arp_by_mac.get(mac))
+            mac_items.append({"mac": mac, "ip_address": ip_address})
+        macs_truncated = len(macs) > SNMP_SWITCH_PORT_MAX_MACS
+        if macs_truncated:
+            truncated = True
+        if if_index is not None:
+            name = if_names.get(if_index) or if_descrs.get(if_index) or f"Port {entry['port_num']}"
+            description = if_aliases.get(if_index)
+            oper_status = if_oper.get(if_index)
+        else:
+            name = f"Port {entry['port_num']}"
+            description = None
+            oper_status = None
+        ports.append({
+            "if_index": if_index,
+            "name": name,
+            "description": description,
+            "oper_status": oper_status,
+            "mac_count": len(macs),
+            "macs_truncated": macs_truncated,
+            "macs": mac_items,
+        })
+
+    ports.sort(key=lambda p: (_natural_port_key(p["name"]), p["if_index"] or 0))
+    return {
+        "supported": True,
+        "source": source,
+        "total_macs": total_macs,
+        "truncated": truncated,
+        "ports": ports,
+    }

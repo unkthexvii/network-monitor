@@ -103,6 +103,26 @@ A wireless controller's detail panel lists its **Imported Access Points** (name,
 
 For any device with SNMP v2c/v3 enabled, the detail panel includes an **LLDP Neighbors** section backed by the standard vendor-neutral `LLDP-MIB` (`1.0.8802.1.1.2`). Click **Refresh** to fetch the device's LLDP remote neighbor table on demand — neighbor name, local and remote port, management IP, chassis ID and system description. Opening the panel never queries the device, and devices whose LLDP agent is disabled or unsupported are reported as not exposing LLDP-MIB. A failed query keeps the previous snapshot.
 
+### 6. Switch Port MAC Table (On Demand)
+
+For any device with SNMP v2c/v3 enabled (switches, routers, firewalls — any bridge device), the detail panel includes a **Switch Ports** section backed by the standard bridge MIBs: `Q-BRIDGE-MIB` (`dot1qTpFdbPort`) is read first, falling back to `BRIDGE-MIB` (`dot1dTpFdbPort`) when the agent does not implement Q-BRIDGE. Click **Refresh** to fetch the switch's learned MAC table on demand:
+
+- Each bridge port is shown with its interface name (`ifName`, falling back to `ifDescr`), description/alias (`ifAlias`), operational status (`ifOperStatus`) and the MAC addresses learned on it.
+- MACs are converted from the table index and de-duplicated per port, so a MAC learned on several VLANs appears once per port. CPU/self entries (bridge port 0) and multicast/broadcast MACs are ignored.
+- When the switch exposes its ARP cache (`ipNetToMediaPhysAddress`), each MAC is enriched with its IPv4 address.
+- Ports are listed in natural order (`Gi1/0/2` before `Gi1/0/12`) and collapsed by default; click a port to expand its MAC list.
+
+Like other SNMP sections, nothing is polled in the background: opening the panel only shows the last stored snapshot. A failed or timed-out query keeps the previous snapshot and reports the error in a toast; devices that do not expose a bridge MIB are shown as such. Very large MAC tables are capped (4,096 FDB rows, 2,048 ARP rows, 128 MACs per port) and flagged as truncated. Switches repeat learned MACs on every port that can reach them, so uplink/trunk ports list every MAC behind them — use the port with the fewest MACs to identify the device on a specific access port, or search for a MAC/IP on the **Search** page.
+
+---
+
+## Searching
+
+There are two ways to find things:
+
+- **Device Management search** filters the device table as you type. It matches device name, IP address, AP radio/Ethernet MAC (`ap_mac` / `ap_ethernet_mac`), serial number, model, vendor, site, location, rack, remark and SNMP `sysName`/`sysLocation`. MAC searches ignore separators and case, so `aabb.ccdd.eeff`, `AA-BB-CC-DD-EE-FF`, `aabbccddeeff` and `AA:BB:CC:DD:EE:FF` all find the same device.
+- **Search page** (`/search`, magnifier icon in the sidebar) searches everything stored in one query: devices (same fields as above), AP client lists fetched from a WLC (client MAC, IP, username, SSID), switch port MAC tables (MAC, IP, port name/description) and LLDP/CDP neighbors. Results are grouped by category and clicking any result opens that device's detail panel. Search reads only saved snapshots — it never sends SNMP queries. Client, switch port and neighbor results require that the corresponding Refresh was run at least once on the relevant AP/switch/device.
+
 ---
 
 ## Pages
@@ -111,7 +131,8 @@ For any device with SNMP v2c/v3 enabled, the detail panel includes an **LLDP Nei
 |------|-----|-------------|
 | **Dashboard** | `/dashboard` | Summary stats, recent events, offline devices |
 | **Wall Display** | `/wall` | **Full-screen NOC wall** — hero counter, outage list, scrolling event feed, auto-scroll |
-| **Devices** | `/devices` | Device management, add/edit/delete, LAN discovery, import APs from WLC |
+| **Search** | `/search` | Global lookup by MAC, IP, device name, serial, SSID, switch port or neighbor |
+| **Devices** | `/devices` | Device management, add/edit/delete, LAN discovery, import APs from WLC; search by name/IP/MAC/serial/model |
 | **Alerts** | `/alerts` | Alert history with filtering and search |
 | **Topology** | `/topology` | Interactive network topology map |
 | **Reports** | `/reports` | Performance reports (PDF export) |

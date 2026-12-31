@@ -7,6 +7,7 @@ import asyncio
 import logging
 import ipaddress
 import json
+import re
 import time
 
 from database.session import get_db
@@ -74,12 +75,96 @@ def _device_to_dict(device: Device, status_rec: Optional[DeviceStatus]) -> dict:
         "ap_clients_data": _safe_json_loads(status_rec.ap_clients_data) if status_rec else None,
         "lldp_data": _safe_json_loads(status_rec.lldp_data) if status_rec else None,
         "lldp_updated_at": status_rec.lldp_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.lldp_updated_at else None,
+        "switch_ports_data": _safe_json_loads(status_rec.switch_ports_data) if status_rec else None,
+        "switch_ports_updated_at": status_rec.switch_ports_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.switch_ports_updated_at else None,
         "status": status_rec.status if status_rec else "UNKNOWN",
         "latency_ms": status_rec.latency_ms if status_rec else 0,
         "packet_loss": status_rec.packet_loss if status_rec else 0,
         "last_seen": status_rec.last_seen.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.last_seen else None,
         "offline_since": status_rec.offline_since.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.offline_since else None
     }
+
+
+def _escape_like(text: str) -> str:
+    """Escape LIKE wildcards so a search for '%' or '_' matches literally."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def compact_mac_query(text: Optional[str]) -> Optional[str]:
+    """Lowercase hex fragment of a MAC-like search term, or None.
+
+    Accepts colon/dash/dot/space separated or bare hex (e.g. 'aa:bb', 'AABB',
+    'aabb.ccdd.eeff'). Returns None for terms shorter than 4 hex digits or
+    containing non-MAC characters, so ordinary names/IPs are not treated as
+    MAC fragments.
+    """
+    raw = (text or "").strip().lower()
+    if not raw:
+        return None
+    if any(ch not in "0123456789abcdef:-. " for ch in raw):
+        return None
+    compact = re.sub(r"[^0-9a-f]", "", raw)
+    if len(compact) < 4:
+        return None
+    if not any(ch in "abcdef" for ch in raw):
+        # All-digit terms: an IPv4 address has three dots and must not make
+        # '10.0.0.1' match MACs containing '10001'. Short digit runs (port
+        # numbers, rack codes) are not MAC fragments either.
+        if raw.count(".") == 3:
+            return None
+        if len(compact) < 6:
+            return None
+    return compact
+
+
+def _normalized_mac_sql(column):
+    """SQL expression normalizing a stored MAC to lowercase bare hex."""
+    expr = func.coalesce(column, "")
+    for sep in (":", "-", ".", " "):
+        expr = func.replace(expr, sep, "")
+    return func.lower(expr)
+
+
+def build_device_search_clause(search: Optional[str]):
+    """WHERE clause matching devices by name, IP, MAC, serial, model and more.
+
+    Matches case-insensitively across device fields (name, IP, AP radio and
+    Ethernet MACs, site/location/rack, vendor, model, remark) and status
+    fields (sys_name, serial number, sys_location). MAC searches are also
+    separator-insensitive, so 'aabb.ccdd.eeff', 'AA-BB-CC-DD-EE-FF' and
+    'aabbccddeeff' all find a stored 'AA:BB:CC:DD:EE:FF'.
+    """
+    cleaned = (search or "").strip()
+    if not cleaned:
+        return None
+    pattern = f"%{_escape_like(cleaned.lower())}%"
+    text_columns = (
+        Device.name, Device.ip_address, Device.site, Device.location,
+        Device.rack, Device.vendor, Device.model, Device.remark,
+        Device.ap_mac, Device.ap_ethernet_mac,
+        DeviceStatus.sys_name, DeviceStatus.serial_number,
+        DeviceStatus.sys_location,
+    )
+    clauses = [
+        func.lower(func.coalesce(column, "")).like(pattern, escape="\\")
+        for column in text_columns
+    ]
+    mac_fragment = compact_mac_query(cleaned)
+    if mac_fragment:
+        mac_pattern = f"%{mac_fragment}%"
+        for column in (Device.ap_mac, Device.ap_ethernet_mac):
+            clauses.append(
+                _normalized_mac_sql(column).like(mac_pattern, escape="\\")
+            )
+    return _or_all(clauses)
+
+
+def _or_all(clauses):
+    """OR a non-empty list of SQLAlchemy boolean expressions."""
+    combined = clauses[0]
+    for clause in clauses[1:]:
+        combined = combined | clause
+    return combined
 
 
 class DeviceCreate(BaseModel):
@@ -235,8 +320,9 @@ async def read_devices_paginated(
             else:
                 stmt = stmt.where(DeviceStatus.status == status.upper())
                 
-    if search:
-        stmt = stmt.where(Device.name.like(f"%{search}%") | Device.ip_address.like(f"%{search}%"))
+    search_clause = build_device_search_clause(search)
+    if search_clause is not None:
+        stmt = stmt.where(search_clause)
 
     if device_type and device_type != 'all':
         stmt = stmt.where(Device.device_type == device_type)
@@ -596,6 +682,76 @@ async def refresh_device_lldp(device_id: int, session: AsyncSession = Depends(ge
 
     return {
         "message": "LLDP neighbors updated" if supported else "Device does not expose LLDP-MIB",
+        "elapsed_s": elapsed,
+        "device": _device_to_dict(device, status),
+    }
+
+
+@router.post("/api/devices/{device_id}/switch-ports/refresh")
+async def refresh_device_switch_ports(device_id: int, session: AsyncSession = Depends(get_db)):
+    """Fetch the bridge forwarding table (MACs per switch port) on demand."""
+    from core.snmp_engine import SwitchPortsSnmpError, fetch_switch_port_macs
+
+    device = await get_device(session, device_id)
+    if not device:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if device.snmp_version not in ("v2c", "v3"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"SNMP is not enabled for this device (version: {device.snmp_version or 'None'})",
+        )
+
+    t0 = time.monotonic()
+    try:
+        data = await fetch_switch_port_macs(
+            device_ip=device.ip_address,
+            snmp_version=device.snmp_version,
+            community=device.snmp_community,
+            v3_user=device.snmp_v3_user,
+            v3_auth=device.snmp_v3_auth,
+            v3_priv=device.snmp_v3_priv,
+        )
+    except SwitchPortsSnmpError as e:
+        logger.warning(f"Switch ports refresh failed for device {device_id} ({device.ip_address}): {e}")
+        raise HTTPException(status_code=502, detail=f"{e} — previous switch port snapshot kept")
+    except Exception as e:
+        logger.warning(f"Switch ports refresh error for device {device_id} ({device.ip_address}): {e}")
+        raise HTTPException(status_code=502, detail="Switch port refresh failed — previous switch port snapshot kept")
+    elapsed = round(time.monotonic() - t0, 2)
+
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="Switch port refresh failed — previous switch port snapshot kept")
+    supported = bool(data.get("supported"))
+    ports = data.get("ports") if supported else []
+    if not isinstance(ports, list):
+        ports = []
+    source = data.get("source") if supported and data.get("source") in ("qbridge", "bridge") else None
+    try:
+        total_macs = max(0, int(data.get("total_macs") or 0)) if supported else 0
+    except (TypeError, ValueError):
+        total_macs = 0
+    truncated = bool(data.get("truncated")) if supported else False
+    snapshot = {
+        "supported": supported,
+        "source": source,
+        "total_macs": total_macs,
+        "truncated": truncated,
+        "ports": ports,
+    }
+
+    status_result = await session.execute(
+        select(DeviceStatus).where(DeviceStatus.device_id == device_id)
+    )
+    status = status_result.scalar_one_or_none()
+    if status is None:
+        status = DeviceStatus(device_id=device_id, status="UNKNOWN", fail_count=0)
+        session.add(status)
+    status.switch_ports_data = json.dumps(snapshot)
+    status.switch_ports_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    await session.commit()
+
+    return {
+        "message": "Switch port MAC table updated" if supported else "Device does not expose bridge MIB",
         "elapsed_s": elapsed,
         "device": _device_to_dict(device, status),
     }
@@ -1183,3 +1339,18 @@ async def refresh_device_clients(device_id: int, session: AsyncSession = Depends
         "elapsed_s": elapsed,
         "device": _device_to_dict(device, status),
     }
+
+
+@router.get("/api/devices/{device_id}")
+async def read_device(device_id: int, session: AsyncSession = Depends(get_db)):
+    """Return one device with its live status (used by global search results)."""
+    result = await session.execute(
+        select(Device, DeviceStatus)
+        .outerjoin(DeviceStatus, Device.id == DeviceStatus.device_id)
+        .where(Device.id == device_id)
+    )
+    row = result.first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    device, status_rec = row
+    return _device_to_dict(device, status_rec)

@@ -68,6 +68,21 @@ async def test_device_stats_public_in_readonly_and_unauthenticated(method, reado
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
+@pytest.mark.parametrize("path", ["/api/search", "/api/devices/42"])
+@pytest.mark.parametrize("readonly", [True, False])
+async def test_global_search_and_device_detail_public_in_readonly(method, path, readonly):
+    called = []
+    request = _make_request(method, path)
+
+    with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=readonly)):
+        response = await main.auth_guard(request, _call_next_ok(called))
+
+    assert response == "ok"
+    assert called == [method]
+
+
+@pytest.mark.asyncio
 async def test_device_stats_with_query_string_path_is_public():
     called = []
     # Request.url.path excludes the query string; include it in raw scope anyway.
@@ -106,6 +121,9 @@ async def test_device_aps_public_in_readonly_and_unauthenticated(method, readonl
         "/api/devices/1/statsx",
         "/api/devices/abc/aps",
         "/api/devices/1/apsx",
+        "/api/search/extra",
+        "/api/devices/1/switch-ports/refresh",
+        "/api/devices/switch-ports/refresh",
     ],
 )
 async def test_non_stats_device_paths_blocked_in_readonly(path):
@@ -187,6 +205,8 @@ async def test_snmp_refresh_post_allowed_when_authenticated_and_unlocked():
         "/api/devices/wlc/aps",
         "/api/devices/wlc/import",
         "/api/devices/9/clients/refresh",
+        "/api/devices/9/switch-ports/refresh",
+        "/api/devices/9/lldp/refresh",
     ],
 )
 async def test_wlc_endpoints_blocked_in_readonly_and_require_auth_when_unlocked(path):
@@ -221,3 +241,8 @@ def test_public_get_path_helper():
     assert main._is_public_get_path("/api/devices/abc/stats") is False
     assert main._is_public_get_path("/api/devices") is True
     assert main._is_public_get_path("/api/devices/paginated") is True
+    assert main._is_public_get_path("/api/search") is True
+    assert main._is_public_get_path("/api/devices/42") is True
+    assert main._is_public_get_path("/api/devices/42/switch-ports/refresh") is False
+    assert main._is_public_get_path("/api/devices/42/extra") is False
+    assert main._is_public_get_path("/api/search/extra") is False

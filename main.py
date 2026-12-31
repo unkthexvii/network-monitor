@@ -124,6 +124,7 @@ from api.dashboard import router as dashboard_router
 from api.topology import router as topology_router
 from api.alerts import router as alerts_router
 from api.reports import router as reports_router
+from api.search import router as search_router
 from api.stream import router as stream_router, sse_publisher
 from core.config import READONLY, DEFAULT_ADMIN_PASSWORD, DATABASE_URL, get_readonly_from_db, set_readonly_in_db
 from api.auth import router as auth_router
@@ -274,6 +275,7 @@ _PUBLIC_GET_PATHS = frozenset({
     "/api/devices/names",
     "/api/devices/paginated",
     "/api/devices/subnets",
+    "/api/search",
     "/api/diag/health",
     "/api/diag/memory",
     "/api/diag/tracemalloc",
@@ -288,6 +290,7 @@ _PUBLIC_GET_PATHS = frozenset({
 # Public GET endpoints with a dynamic path segment (numeric device id).
 # Per-device ping stats and WLC-linked AP lists must stay readable in lock/read-only mode.
 _PUBLIC_GET_PATTERNS = (
+    re.compile(r"^/api/devices/[0-9]+$"),
     re.compile(r"^/api/devices/[0-9]+/stats$"),
     re.compile(r"^/api/devices/[0-9]+/aps$"),
 )
@@ -354,6 +357,7 @@ app.include_router(dashboard_router)
 app.include_router(topology_router)
 app.include_router(alerts_router)
 app.include_router(reports_router)
+app.include_router(search_router)
 app.include_router(stream_router)
 app.include_router(auth_router)
 
@@ -386,6 +390,7 @@ if not os.path.exists(STATIC_DIR):
 
 @app.get("/")
 @app.get("/dashboard")
+@app.get("/search")
 @app.get("/topology")
 @app.get("/devices")
 @app.get("/alerts")

@@ -119,6 +119,8 @@ class DeviceStatus(Base):
     ap_clients_data = Column(String) # JSON: {"supported": bool, "clients": [...]}
     lldp_data = Column(String) # JSON: {"supported": bool, "neighbors": [...]}
     lldp_updated_at = Column(DateTime)
+    switch_ports_data = Column(String) # JSON: {"supported": bool, "source": ..., "ports": [...]}
+    switch_ports_updated_at = Column(DateTime)
     ap_count = Column(Integer)
     serial_number = Column(String)
     snmp_custom_data = Column(String) # JSON payload

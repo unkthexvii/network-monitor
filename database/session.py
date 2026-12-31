@@ -59,7 +59,8 @@ async def init_db():
         "last_seen", "offline_since", "sys_name", "sys_contact",
         "sys_location", "sys_descr", "sys_uptime", "recovery_count",
         "client_count", "client_count_updated_at", "ap_uptime", "ap_cdp_data",
-        "ap_clients_data", "lldp_data", "lldp_updated_at", "ap_count",
+        "ap_clients_data", "lldp_data", "lldp_updated_at",
+        "switch_ports_data", "switch_ports_updated_at", "ap_count",
         "serial_number", "snmp_custom_data", "snmp_updated_at",
     }
 
@@ -104,6 +105,8 @@ async def init_db():
         "ap_clients_data VARCHAR",
         "lldp_data VARCHAR",
         "lldp_updated_at DATETIME",
+        "switch_ports_data VARCHAR",
+        "switch_ports_updated_at DATETIME",
         "ap_count INTEGER",
         "serial_number VARCHAR",
         "snmp_custom_data VARCHAR",

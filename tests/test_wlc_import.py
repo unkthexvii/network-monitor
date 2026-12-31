@@ -1309,6 +1309,8 @@ async def test_init_db_migrates_wlc_columns_on_existing_database(tmp_path):
         assert "ap_clients_data" in status_cols
         assert "lldp_data" in status_cols
         assert "lldp_updated_at" in status_cols
+        assert "switch_ports_data" in status_cols
+        assert "switch_ports_updated_at" in status_cols
         # Idempotent: a second run adds nothing and does not raise.
         await db_session.init_db()
     finally:

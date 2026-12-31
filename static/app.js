@@ -86,7 +86,7 @@
     // =========================================================
     // Router
     // =========================================================
-    const PAGES = ['dashboard', 'topology', 'devices', 'alerts', 'reports'];
+    const PAGES = ['dashboard', 'search', 'topology', 'devices', 'alerts', 'reports'];
     let currentPage = null;
 
     function navigateTo(page, opts) {
@@ -114,6 +114,7 @@
         // Update document title
         const titles = {
             dashboard: 'Dashboard',
+            search: 'Search',
             topology: 'Network Topology',
             devices: 'Device Management',
             alerts: 'Alert History',
@@ -456,7 +457,7 @@
             .forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: buttons ---
-        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp','btnRefreshApClients','btnRefreshLldp'].forEach(id => hideEl(document.getElementById(id), isReadonly));
+        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp','btnRefreshApClients','btnRefreshLldp','btnRefreshSwitchPorts'].forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: hide configuration completely when locked ---
         ['deviceConfigSection','deviceConfigActions'].forEach(id => hideEl(document.getElementById(id), isReadonly));
@@ -1091,6 +1092,185 @@
         });
     };
 
+    // --- GLOBAL SEARCH (devices, AP clients, switch port MACs, neighbors) ---
+    let _globalSearchSeq = 0;
+
+    window.openDeviceById = function(deviceId, pushCurrent) {
+        if (deviceId === null || deviceId === undefined || deviceId === '') return;
+        fetch(`/api/devices/${encodeURIComponent(deviceId)}`, { credentials: 'include' })
+            .then(r => {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            })
+            .then(dev => {
+                if (dev && dev.id) showDeviceDetails(dev, pushCurrent !== false);
+            })
+            .catch(() => showErrorToast('Could not load device details'));
+    };
+
+    function _searchDeviceAttrs(deviceId) {
+        return `data-action="search-open-device" data-device-id="${escapeHtml(String(deviceId))}"`;
+    }
+
+    function _searchStatusColor(status) {
+        if (status === 'ONLINE') return 'success';
+        if (status === 'OFFLINE') return 'danger';
+        if (status === 'PAUSED') return 'warning';
+        return 'secondary';
+    }
+
+    function _searchDeviceLabel(name, ip, id) {
+        const label = name || ip || ('#' + id);
+        return (name && ip) ? `${label} (${ip})` : String(label);
+    }
+
+    function _searchSection(title, total, shown, itemsHtml) {
+        if (!total) return '';
+        const note = total > shown ? ` <span class="text-warning-emphasis">(showing first ${shown})</span>` : '';
+        return `<div class="mb-4">
+            <div class="d-flex align-items-center gap-2 mb-1">
+                <span class="text-secondary" style="font-size: 0.72rem; letter-spacing: 1px; text-transform: uppercase;">${escapeHtml(title)}</span>
+                <span class="badge bg-transparent border border-secondary text-secondary" style="font-weight: 500; font-size: 0.68rem;">${escapeHtml(String(total))}</span>${note}
+            </div>
+            <div class="bg-black rounded border" style="border-color: #1f1f1f !important; overflow: hidden;">${itemsHtml}</div>
+        </div>`;
+    }
+
+    function renderGlobalSearchResults(data, query) {
+        const resultsEl = document.getElementById('globalSearchResults');
+        const summaryEl = document.getElementById('globalSearchSummary');
+        if (!resultsEl) return;
+        const devices = Array.isArray(data && data.devices) ? data.devices : [];
+        const clients = Array.isArray(data && data.clients) ? data.clients : [];
+        const switchPorts = Array.isArray(data && data.switch_ports) ? data.switch_ports : [];
+        const neighbors = Array.isArray(data && data.neighbors) ? data.neighbors : [];
+        const totals = (data && data.totals && typeof data.totals === 'object') ? data.totals : {};
+        const totalOf = (key, arr) => (typeof totals[key] === 'number') ? totals[key] : arr.length;
+        const totalDevices = totalOf('devices', devices);
+        const totalClients = totalOf('clients', clients);
+        const totalPorts = totalOf('switch_ports', switchPorts);
+        const totalNeighbors = totalOf('neighbors', neighbors);
+        const totalCount = totalDevices + totalClients + totalPorts + totalNeighbors;
+
+        if (summaryEl) {
+            summaryEl.innerText = totalCount
+                ? `${totalCount} result${totalCount === 1 ? '' : 's'} for "${query}" \u2014 click a result to open its device`
+                : '';
+        }
+        if (!totalCount) {
+            resultsEl.innerHTML = `<div class="text-secondary fst-italic py-3">No device, AP client, switch port MAC or neighbor matches "${escapeHtml(query)}".</div>`;
+            return;
+        }
+
+        const deviceItems = devices.map(dev => {
+            const status = !dev.enabled ? 'PAUSED' : (dev.status || 'UNKNOWN');
+            const macs = [dev.ap_ethernet_mac, dev.ap_mac].filter(snmpHasValue).join(' / ');
+            const sub = [dev.ip_address, macs].filter(snmpHasValue).join(' \u00b7 ');
+            const meta = [];
+            if (snmpHasValue(dev.model)) meta.push(dev.model);
+            if (snmpHasValue(dev.serial_number)) meta.push('S/N ' + dev.serial_number);
+            if (snmpHasValue(dev.sys_name) && dev.sys_name !== dev.name) meta.push('sysName ' + dev.sys_name);
+            if (snmpHasValue(dev.site)) meta.push('Site ' + dev.site);
+            return `<div class="py-2 px-2" ${_searchDeviceAttrs(dev.id)} title="Open device details" style="cursor: pointer; border-bottom: 1px solid #1f1f1f;">
+                <div class="d-flex justify-content-between align-items-center gap-2">
+                    <div class="text-truncate"><span class="text-white fw-semibold">${escapeHtml(_searchDeviceLabel(dev.name, dev.ip_address, dev.id))}</span> <span class="text-secondary" style="font-size: 0.72rem;">${escapeHtml(dev.device_type || '')}</span></div>
+                    <span class="text-${_searchStatusColor(status)} fw-bold text-nowrap" style="font-size: 0.7rem;">${escapeHtml(status)}</span>
+                </div>
+                ${sub ? `<div class="text-secondary" style="font-family: monospace; font-size: 0.72rem;">${escapeHtml(sub)}</div>` : ''}
+                ${meta.length ? `<div class="text-secondary" style="font-size: 0.7rem;">${escapeHtml(meta.join(' \u00b7 '))}</div>` : ''}
+            </div>`;
+        }).join('');
+
+        const clientItems = clients.map(c => {
+            const meta = [];
+            if (snmpHasValue(c.ssid)) meta.push('SSID ' + c.ssid);
+            if (snmpHasValue(c.username)) meta.push('User ' + c.username);
+            meta.push('AP ' + _searchDeviceLabel(c.device_name, c.device_ip, c.device_id));
+            const ctrlBtn = (c.wlc_device_id && c.wlc_device_id !== c.device_id)
+                ? ` <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-1 ms-1" style="font-size: 0.64rem;" ${_searchDeviceAttrs(c.wlc_device_id)} title="Open the linked wireless controller">Controller</button>`
+                : '';
+            return `<div class="py-2 px-2" ${_searchDeviceAttrs(c.device_id)} title="Open AP details" style="cursor: pointer; border-bottom: 1px solid #1f1f1f;">
+                <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                    <span class="text-white" style="font-family: monospace;">${escapeHtml(c.mac || '\u2014')}</span>
+                    <span class="text-secondary text-nowrap" style="font-family: monospace; font-size: 0.72rem;">${escapeHtml(snmpHasValue(c.ip_address) ? c.ip_address : '')}</span>
+                </div>
+                <div class="text-secondary" style="font-size: 0.72rem; word-break: break-word;">${escapeHtml(meta.join(' \u00b7 '))}${ctrlBtn}</div>
+            </div>`;
+        }).join('');
+
+        const portItems = switchPorts.map(p => {
+            const desc = (snmpHasValue(p.port_description) && p.port_description !== p.port) ? ' \u2014 ' + p.port_description : '';
+            const oper = snmpHasValue(p.oper_status) ? String(p.oper_status) : '';
+            const operClass = oper === 'up' ? 'text-success' : (oper === 'down' ? 'text-danger' : 'text-secondary');
+            const where = _searchDeviceLabel(p.device_name, p.device_ip, p.device_id);
+            return `<div class="py-2 px-2" ${_searchDeviceAttrs(p.device_id)} title="Open switch details" style="cursor: pointer; border-bottom: 1px solid #1f1f1f;">
+                <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                    <span class="text-white" style="font-family: monospace;">${escapeHtml(p.mac || '\u2014')}</span>
+                    <span class="text-secondary text-nowrap" style="font-family: monospace; font-size: 0.72rem;">${escapeHtml(snmpHasValue(p.ip_address) ? p.ip_address : '')}</span>
+                </div>
+                <div class="text-secondary" style="font-size: 0.72rem; word-break: break-word;">Switch ${escapeHtml(where)} \u00b7 port <span class="text-white">${escapeHtml(p.port || 'Port')}</span>${escapeHtml(desc)}${oper ? ` <span class="${operClass}">${escapeHtml(oper)}</span>` : ''}</div>
+            </div>`;
+        }).join('');
+
+        const neighborItems = neighbors.map(n => {
+            const proto = n.protocol || 'LLDP';
+            const protoClass = proto === 'CDP' ? 'text-info' : 'text-warning';
+            const parts = [];
+            if (snmpHasValue(n.local_port)) parts.push('local ' + n.local_port);
+            if (snmpHasValue(n.port)) parts.push('remote ' + n.port);
+            if (snmpHasValue(n.chassis_id)) parts.push('chassis ' + n.chassis_id);
+            if (snmpHasValue(n.description)) parts.push(n.description);
+            const seen = _searchDeviceLabel(n.device_name, n.device_ip, n.device_id);
+            return `<div class="py-2 px-2" ${_searchDeviceAttrs(n.device_id)} title="Open device details" style="cursor: pointer; border-bottom: 1px solid #1f1f1f;">
+                <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+                    <span><span class="${protoClass} fw-bold" style="font-size: 0.68rem;">${escapeHtml(proto)}</span> <span class="text-white fw-semibold">${escapeHtml(n.name || n.ip_address || 'Neighbor')}</span></span>
+                    <span class="text-secondary text-nowrap" style="font-family: monospace; font-size: 0.72rem;">${escapeHtml(snmpHasValue(n.ip_address) ? n.ip_address : '')}</span>
+                </div>
+                ${parts.length ? `<div class="text-secondary" style="font-size: 0.72rem; word-break: break-word;">${escapeHtml(parts.join(' \u00b7 '))}</div>` : ''}
+                <div class="text-secondary" style="font-size: 0.7rem;">Seen by ${escapeHtml(seen)}</div>
+            </div>`;
+        }).join('');
+
+        resultsEl.innerHTML =
+            _searchSection('Devices', totalDevices, devices.length, deviceItems) +
+            _searchSection('AP Clients', totalClients, clients.length, clientItems) +
+            _searchSection('Switch Port MACs', totalPorts, switchPorts.length, portItems) +
+            _searchSection('Neighbors (LLDP / CDP)', totalNeighbors, neighbors.length, neighborItems);
+    }
+
+    function runGlobalSearch() {
+        const input = document.getElementById('globalSearchInput');
+        const resultsEl = document.getElementById('globalSearchResults');
+        const summaryEl = document.getElementById('globalSearchSummary');
+        if (!input || !resultsEl) return;
+        const query = input.value.trim();
+        const seq = ++_globalSearchSeq;
+        if (!query) {
+            if (summaryEl) summaryEl.innerText = '';
+            resultsEl.innerHTML = '<div class="text-secondary fst-italic py-3">Type a MAC address, IP address, device name, serial number, SSID, switch port or neighbor to search.</div>';
+            return;
+        }
+        if (summaryEl) summaryEl.innerText = 'Searching...';
+        fetch(`/api/search?q=${encodeURIComponent(query)}&limit=50`, { credentials: 'include' })
+            .then(r => {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            })
+            .then(data => {
+                if (seq !== _globalSearchSeq) return;
+                renderGlobalSearchResults(data, query);
+            })
+            .catch(() => {
+                if (seq !== _globalSearchSeq) return;
+                if (summaryEl) summaryEl.innerText = '';
+                resultsEl.innerHTML = '<div class="text-danger fst-italic py-3">Search failed. Please try again.</div>';
+            });
+    }
+
+    pageUpdaters.search = function() {
+        runGlobalSearch();
+    };
+
     // --- ALERTS ---
     window.currentAlertDeviceFilterId = 'all';
 
@@ -1613,6 +1793,87 @@
         }).join('');
     }
 
+    // Switch port MAC table (BRIDGE-MIB / Q-BRIDGE-MIB FDB) stored by the
+    // on-demand refresh. Shows the last snapshot only; opening the panel never
+    // queries the switch.
+    function renderSwitchPortsDetails(dev) {
+        const section = document.getElementById('switchPortsSection');
+        if (!section) return;
+        const snmpEnabled = !!(dev && (dev.snmp_version === 'v2c' || dev.snmp_version === 'v3'));
+        section.style.display = snmpEnabled ? 'block' : 'none';
+        if (!snmpEnabled) return;
+
+        const updatedEl = document.getElementById('detailSwitchPortsUpdated');
+        const listEl = document.getElementById('switchPortsList');
+        const data = dev && dev.switch_ports_data;
+
+        if (updatedEl) {
+            if (snmpHasValue(dev.switch_ports_updated_at)) {
+                const dt = new Date(dev.switch_ports_updated_at);
+                updatedEl.innerText = isNaN(dt.getTime())
+                    ? 'Last fetched: not recorded'
+                    : 'Last fetched: ' + dt.toLocaleString();
+            } else {
+                updatedEl.innerText = 'Never fetched';
+            }
+        }
+        if (!listEl) return;
+
+        if (!data || typeof data !== 'object') {
+            listEl.innerHTML = '<span class="fst-italic">No switch port MAC table fetched yet. Click Refresh to query the switch.</span>';
+            return;
+        }
+        if (data.supported === false) {
+            listEl.innerHTML = '<span class="fst-italic">This device does not expose a bridge MIB (BRIDGE-MIB / Q-BRIDGE-MIB); it may not be a switch or SNMP view access is restricted.</span>';
+            return;
+        }
+        const ports = Array.isArray(data.ports) ? data.ports : [];
+        const metaParts = [];
+        if (data.source === 'qbridge') metaParts.push('Source: Q-BRIDGE-MIB (per-VLAN FDB)');
+        else if (data.source === 'bridge') metaParts.push('Source: BRIDGE-MIB');
+        if (snmpHasValue(data.total_macs)) metaParts.push(snmpFormatCount(data.total_macs) + ' MACs');
+        if (data.truncated) metaParts.push('truncated');
+        const metaHtml = metaParts.length
+            ? `<div class="text-secondary mb-2" style="font-size: 0.7rem;">${escapeHtml(metaParts.join(' \u00b7 '))}</div>`
+            : '';
+        if (!ports.length) {
+            listEl.innerHTML = metaHtml + '<span class="fst-italic">No learned MAC addresses reported by this device.</span>';
+            return;
+        }
+        const hintHtml = '<div class="text-secondary mb-2" style="font-size: 0.68rem;">MACs are learned on each port by the switch. Uplink/trunk ports list every MAC reachable behind them, and a MAC learned on several VLANs is shown once per port. IP addresses come from the switch ARP table when available.</div>';
+        const portsHtml = ports.map(port => {
+            if (!port || typeof port !== 'object') return '';
+            const macs = Array.isArray(port.macs) ? port.macs : [];
+            const oper = snmpHasValue(port.oper_status) ? String(port.oper_status) : '';
+            const operClass = oper === 'up' ? 'text-success' : (oper === 'down' ? 'text-danger' : 'text-secondary');
+            const title = escapeHtml(port.name || 'Port');
+            const desc = (snmpHasValue(port.description) && port.description !== port.name)
+                ? `<span class="text-secondary" style="font-size: 0.68rem;"> \u2014 ${escapeHtml(port.description)}</span>`
+                : '';
+            const countNum = snmpHasValue(port.mac_count) ? Number(port.mac_count) : macs.length;
+            const countLabel = snmpFormatCount(countNum) + (countNum === 1 ? ' MAC' : ' MACs');
+            const header = `<span class="text-white fw-semibold">${title}</span>${desc} <span class="${operClass}" style="font-size: 0.7rem;">${escapeHtml(oper || 'n/a')}</span> <span class="text-secondary" style="font-size: 0.7rem;">\u00b7 ${escapeHtml(countLabel)}</span>`;
+            if (!macs.length) {
+                return `<div class="py-1" style="border-bottom: 1px solid #1f1f1f;">${header}</div>`;
+            }
+            const macRows = macs.map(entry => {
+                if (!entry || typeof entry !== 'object') return '';
+                const ip = snmpHasValue(entry.ip_address)
+                    ? `<span class="text-secondary"> \u00b7 ${escapeHtml(entry.ip_address)}</span>`
+                    : '';
+                return `<div style="font-family: monospace; padding: 1px 0;"><span class="text-white">${escapeHtml(entry.mac || '\u2014')}</span>${ip}</div>`;
+            }).join('');
+            const more = port.macs_truncated
+                ? '<div class="text-warning-emphasis fst-italic" style="font-size: 0.7rem;">More MACs were learned on this port than stored (per-port limit reached).</div>'
+                : '';
+            return `<details class="py-1" style="border-bottom: 1px solid #1f1f1f;">
+                <summary style="cursor: pointer;">${header}</summary>
+                <div class="ps-2 pt-1 pb-1" style="font-size: 0.74rem; line-height: 1.55;">${macRows}${more}</div>
+            </details>`;
+        }).join('');
+        listEl.innerHTML = metaHtml + hintHtml + portsHtml;
+    }
+
     // Clients associated to an AP, as last reported by its WLC.
     function renderApClientList(dev) {
         const el = document.getElementById('detailApClients');
@@ -1863,6 +2124,7 @@
 
         renderSnmpDetails(dev);
         renderLldpDetails(dev);
+        renderSwitchPortsDetails(dev);
         renderWlcApsSection(dev);
         renderApClientsDetails(dev);
 
@@ -1872,7 +2134,7 @@
             f.disabled = detailReadonly;
         });
         // Hide the configuration form and lock-gated actions entirely when locked
-        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp', 'btnRefreshApClients', 'btnRefreshLldp'].forEach(id => {
+        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp', 'btnRefreshApClients', 'btnRefreshLldp', 'btnRefreshSwitchPorts'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.classList.toggle('d-none', detailReadonly);
         });
@@ -2048,6 +2310,42 @@
                     showErrorToast((err && err.message) || 'LLDP refresh failed');
                     lldpBtn.innerHTML = defaultHtml;
                     lldpBtn.disabled = false;
+                });
+            return;
+        }
+
+        // On-demand bridge FDB / ARP fetch for any SNMP-enabled switch
+        const switchPortsBtn = e.target.closest ? e.target.closest('#btnRefreshSwitchPorts') : null;
+        if (switchPortsBtn) {
+            const dev = window.currentOpenDevice;
+            if (!dev || switchPortsBtn.disabled) return;
+            const defaultHtml = '<i class="bi bi-arrow-clockwise"></i> Refresh';
+            switchPortsBtn.disabled = true;
+            switchPortsBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" style="width: 0.75rem; height: 0.75rem;"></span>Fetching...';
+            authFetch(`/api/devices/${dev.id}/switch-ports/refresh`, { method: 'POST' })
+                .then(r => r.json().catch(() => null).then(body => {
+                    if (!r.ok) throw new Error(apiErrorDetail(body, 'Switch port refresh failed'));
+                    return body;
+                }))
+                .then(body => {
+                    const stillOpen = window.currentOpenDevice && window.currentOpenDevice.id === dev.id;
+                    if (body && body.device && stillOpen) {
+                        window.currentOpenDevice = Object.assign({}, window.currentOpenDevice, body.device);
+                        renderSwitchPortsDetails(window.currentOpenDevice);
+                    }
+                    switchPortsBtn.innerHTML = '<i class="bi bi-check2"></i> Updated';
+                    switchPortsBtn.disabled = false;
+                    setTimeout(() => {
+                        if (!switchPortsBtn.disabled && document.body.contains(switchPortsBtn)) {
+                            switchPortsBtn.innerHTML = defaultHtml;
+                        }
+                    }, 1500);
+                    triggerRefresh(false);
+                })
+                .catch(err => {
+                    showErrorToast((err && err.message) || 'Switch port refresh failed');
+                    switchPortsBtn.innerHTML = defaultHtml;
+                    switchPortsBtn.disabled = false;
                 });
             return;
         }
@@ -2391,6 +2689,9 @@
                         target.getAttribute('data-detail-push') === '1'
                     );
                     break;
+                case 'search-open-device':
+                    window.openDeviceById(target.getAttribute('data-device-id'), true);
+                    break;
                 case 'detail-back':
                     detailGoBack();
                     break;
@@ -2557,6 +2858,20 @@
                 window.paginationState.devices = 1;
                 pageUpdaters.devices();
             }));
+        }
+
+        // Global search page: live search as you type (local DB only, no device queries)
+        const gSearch = document.getElementById('globalSearchInput');
+        if (gSearch) {
+            gSearch.addEventListener('input', debounce(() => {
+                runGlobalSearch();
+            }, 300));
+            gSearch.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runGlobalSearch();
+                }
+            });
         }
 
         // Alerts search combo (device selector)
