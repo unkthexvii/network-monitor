@@ -272,6 +272,18 @@
         setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, duration);
     }
 
+    function showSuccessToast(message, duration) {
+        duration = duration || 4000;
+        const existing = document.getElementById('successToast');
+        if (existing) existing.remove();
+        const toast = document.createElement('div');
+        toast.id = 'successToast';
+        toast.style.cssText = 'position:fixed; bottom:20px; left:50%; transform:translateX(-50%); z-index:99999; background:#1e1e1e; color:#4ade80; border:1px solid #4ade8044; border-radius:8px; padding:12px 24px; font-size:0.9rem; box-shadow:0 4px 20px rgba(0,0,0,0.5); transition:opacity 0.3s;';
+        toast.innerHTML = '<i class="bi bi-check-circle me-2"></i> ' + escapeHtml(message);
+        document.body.appendChild(toast);
+        setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, duration);
+    }
+
     function refreshReadonly() {
         return fetch('/api/readonly', {credentials: 'include'}).then(r => r.json()).then(data => {
             window.isReadonly = data.readonly;
@@ -444,7 +456,7 @@
             .forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: buttons ---
-        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp','btnRefreshApClients'].forEach(id => hideEl(document.getElementById(id), isReadonly));
+        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp','btnRefreshApClients','btnRefreshLldp'].forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: hide configuration completely when locked ---
         ['deviceConfigSection','deviceConfigActions'].forEach(id => hideEl(document.getElementById(id), isReadonly));
@@ -1539,6 +1551,68 @@
         }
     }
 
+    // LLDP-MIB remote neighbors stored by the on-demand refresh. Shows the
+    // last snapshot only; opening the panel never queries the device.
+    function renderLldpDetails(dev) {
+        const section = document.getElementById('lldpSection');
+        if (!section) return;
+        const snmpEnabled = !!(dev && (dev.snmp_version === 'v2c' || dev.snmp_version === 'v3'));
+        section.style.display = snmpEnabled ? 'block' : 'none';
+        if (!snmpEnabled) return;
+
+        const updatedEl = document.getElementById('detailLldpUpdated');
+        const listEl = document.getElementById('lldpNeighborsList');
+        const data = dev && dev.lldp_data;
+
+        if (updatedEl) {
+            if (snmpHasValue(dev.lldp_updated_at)) {
+                const dt = new Date(dev.lldp_updated_at);
+                updatedEl.innerText = isNaN(dt.getTime())
+                    ? 'Last fetched: not recorded'
+                    : 'Last fetched: ' + dt.toLocaleString();
+            } else {
+                updatedEl.innerText = 'Never fetched';
+            }
+        }
+        if (!listEl) return;
+
+        if (!data || typeof data !== 'object') {
+            listEl.innerHTML = '<span class="fst-italic">No LLDP data fetched yet. Click Refresh to query the device.</span>';
+            return;
+        }
+        if (data.supported === false) {
+            listEl.innerHTML = '<span class="fst-italic">This device does not expose LLDP-MIB (LLDP agent disabled or not supported).</span>';
+            return;
+        }
+        const neighbors = Array.isArray(data.neighbors) ? data.neighbors : [];
+        if (!neighbors.length) {
+            listEl.innerHTML = '<span class="fst-italic">No LLDP neighbors reported by this device.</span>';
+            return;
+        }
+        listEl.innerHTML = neighbors.map((n, idx) => {
+            if (!n || typeof n !== 'object') return '';
+            const rows = [];
+            if (snmpHasValue(n.local_port)) rows.push(['Local port', n.local_port]);
+            if (snmpHasValue(n.port) && n.port !== n.local_port) rows.push(['Remote port', n.port]);
+            if (snmpHasValue(n.port_description) && n.port_description !== n.port) {
+                rows.push(['Port description', n.port_description]);
+            }
+            if (snmpHasValue(n.ip_address)) rows.push(['IP', n.ip_address]);
+            if (snmpHasValue(n.chassis_id)) rows.push(['Chassis ID', n.chassis_id]);
+            if (snmpHasValue(n.description)) rows.push(['Description', n.description]);
+            const detailHtml = rows.map(([label, val]) =>
+                `<div><span class="text-secondary">${escapeHtml(label)}:</span> <span class="text-white"${label === 'Description' ? ' style="word-break: break-word;"' : ''}>${escapeHtml(String(val))}</span></div>`
+            ).join('');
+            const style = idx === neighbors.length - 1
+                ? ''
+                : 'border-bottom: 1px solid #1f1f1f; padding-bottom: 0.5rem; margin-bottom: 0.5rem;';
+            return `<div style="${style}">
+                <div class="text-white fw-semibold">${escapeHtml(n.name || 'LLDP Neighbor')}</div>
+                ${detailHtml}
+            </div>`;
+        }).join('');
+    }
+
     // Clients associated to an AP, as last reported by its WLC.
     function renderApClientList(dev) {
         const el = document.getElementById('detailApClients');
@@ -1788,6 +1862,7 @@
         const editSnmpPriv = document.getElementById('editSnmpPriv'); if (editSnmpPriv) { editSnmpPriv.value = ''; editSnmpPriv.placeholder = 'Leave blank to keep current'; }
 
         renderSnmpDetails(dev);
+        renderLldpDetails(dev);
         renderWlcApsSection(dev);
         renderApClientsDetails(dev);
 
@@ -1797,7 +1872,7 @@
             f.disabled = detailReadonly;
         });
         // Hide the configuration form and lock-gated actions entirely when locked
-        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp', 'btnRefreshApClients'].forEach(id => {
+        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp', 'btnRefreshApClients', 'btnRefreshLldp'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.classList.toggle('d-none', detailReadonly);
         });
@@ -1937,6 +2012,42 @@
                     showErrorToast((err && err.message) || 'AP details refresh failed');
                     apClientsBtn.innerHTML = defaultHtml;
                     apClientsBtn.disabled = false;
+                });
+            return;
+        }
+
+        // On-demand LLDP-MIB neighbor fetch for any SNMP-enabled device
+        const lldpBtn = e.target.closest ? e.target.closest('#btnRefreshLldp') : null;
+        if (lldpBtn) {
+            const dev = window.currentOpenDevice;
+            if (!dev || lldpBtn.disabled) return;
+            const defaultHtml = '<i class="bi bi-arrow-clockwise"></i> Refresh';
+            lldpBtn.disabled = true;
+            lldpBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" style="width: 0.75rem; height: 0.75rem;"></span>Fetching...';
+            authFetch(`/api/devices/${dev.id}/lldp/refresh`, { method: 'POST' })
+                .then(r => r.json().catch(() => null).then(body => {
+                    if (!r.ok) throw new Error(apiErrorDetail(body, 'LLDP refresh failed'));
+                    return body;
+                }))
+                .then(body => {
+                    const stillOpen = window.currentOpenDevice && window.currentOpenDevice.id === dev.id;
+                    if (body && body.device && stillOpen) {
+                        window.currentOpenDevice = Object.assign({}, window.currentOpenDevice, body.device);
+                        renderLldpDetails(window.currentOpenDevice);
+                    }
+                    lldpBtn.innerHTML = '<i class="bi bi-check2"></i> Updated';
+                    lldpBtn.disabled = false;
+                    setTimeout(() => {
+                        if (!lldpBtn.disabled && document.body.contains(lldpBtn)) {
+                            lldpBtn.innerHTML = defaultHtml;
+                        }
+                    }, 1500);
+                    triggerRefresh(false);
+                })
+                .catch(err => {
+                    showErrorToast((err && err.message) || 'LLDP refresh failed');
+                    lldpBtn.innerHTML = defaultHtml;
+                    lldpBtn.disabled = false;
                 });
             return;
         }
@@ -2144,15 +2255,40 @@
         }
     }
 
+    // Existing APs can be selected only when the preview says they can be
+    // linked; brand new APs need an IP address to become ping-monitored.
+    function isWlcImportApSelectable(ap) {
+        if (!ap || !ap.ip_address) return false;
+        return !ap.already_monitored || !!ap.linkable;
+    }
+
+    const WLC_IMPORT_SKIP_REASONS = {
+        not_access_point: 'Not an Access Point',
+        linked_to_other_wlc: 'Linked to another WLC',
+        mac_conflict: 'MAC conflict',
+        ip_conflict: 'IP conflict'
+    };
+
     function updateWlcImportSelectionUI() {
         const boxes = Array.from(document.querySelectorAll('.wlc-ap-checkbox:not(:disabled)'));
-        const selected = boxes.filter(cb => cb.checked).length;
+        const checked = boxes.filter(cb => cb.checked);
+        const selected = checked.length;
+        const linkedExisting = checked.filter(cb => {
+            const ap = _wlcImportAps[Number(cb.getAttribute('data-idx'))];
+            return !!(ap && ap.already_monitored && ap.linkable);
+        }).length;
         const note = document.getElementById('wlcImportSelectionNote');
         const btn = document.getElementById('btnWlcImportAps');
         if (note) {
-            if (selected > 0) note.innerText = selected + ' access point(s) selected';
-            else if (boxes.length > 0) note.innerText = 'Select access points to import (' + boxes.length + ' available).';
-            else note.innerText = 'No new access points can be imported.';
+            if (selected > 0) {
+                note.innerText = linkedExisting > 0
+                    ? selected + ' access point(s) selected (' + linkedExisting + ' existing linked, ' + (selected - linkedExisting) + ' new)'
+                    : selected + ' access point(s) selected';
+            } else if (boxes.length > 0) {
+                note.innerText = 'Select access points to import (' + boxes.length + ' available).';
+            } else {
+                note.innerText = 'No new or linkable access points can be imported.';
+            }
         }
         if (btn) btn.disabled = _wlcImportBusy || selected === 0;
     }
@@ -2170,13 +2306,21 @@
                 list.innerHTML = _wlcImportAps.map((ap, idx) => {
                     const noIp = !ap.ip_address;
                     const monitored = !!ap.already_monitored;
-                    const locked = noIp || monitored;
+                    const linkable = !!(monitored && ap.linkable);
+                    const locked = !isWlcImportApSelectable(ap);
+                    const existingName = ap.existing_device_name || '';
                     let badge = '';
-                    if (monitored) {
-                        badge = ' <span class="badge bg-secondary bg-opacity-25 text-secondary border border-secondary" style="font-size: 0.65rem;">Monitored</span>';
+                    if (monitored && linkable) {
+                        badge = ` <span class="badge bg-info bg-opacity-25 text-info border border-info" style="font-size: 0.65rem;" title="${escapeHtml(existingName ? 'Will link to existing device: ' + existingName : 'Will link to the existing device')}">Monitored \u2014 will link</span>`;
+                    } else if (monitored) {
+                        const reason = WLC_IMPORT_SKIP_REASONS[ap.skip_reason] || 'Skipped';
+                        badge = ` <span class="badge bg-secondary bg-opacity-25 text-secondary border border-secondary" style="font-size: 0.65rem;" title="${escapeHtml(existingName ? 'Existing device: ' + existingName : 'Existing device is not linkable')}">${escapeHtml(reason)}</span>`;
                     } else if (noIp) {
                         badge = ' <span class="badge bg-warning bg-opacity-25 text-warning border border-warning" style="font-size: 0.65rem;">No IP</span>';
                     }
+                    const existingHint = (monitored && linkable && existingName)
+                        ? `<div class="text-secondary" style="font-size: 0.68rem;">Existing: ${escapeHtml(existingName)}</div>`
+                        : '';
                     const clients = snmpHasValue(ap.client_count) ? snmpFormatCount(ap.client_count) : '\u2014';
                     const apGroup = snmpHasValue(ap.ap_group)
                         ? `<div class="text-secondary" style="font-size: 0.68rem;">Group: ${escapeHtml(ap.ap_group)}</div>`
@@ -2191,7 +2335,7 @@
                         : `<span class="text-secondary" style="font-family: monospace; font-size: 0.78rem;">${escapeHtml(ethMac || radioMac || '\u2014')}</span>`;
                     return `<tr>
                         <td class="ps-3 border-secondary"><input class="form-check-input wlc-ap-checkbox bg-transparent border-secondary shadow-none" type="checkbox" data-idx="${idx}" ${locked ? 'disabled' : ''}></td>
-                        <td class="text-white border-secondary">${escapeHtml(ap.name || ap.mac || 'Unknown')}${badge}${apGroup}</td>
+                        <td class="text-white border-secondary">${escapeHtml(ap.name || ap.mac || 'Unknown')}${badge}${apGroup}${existingHint}</td>
                         <td class="text-secondary border-secondary" style="font-family: monospace;">${escapeHtml(ap.ip_address || '\u2014')}</td>
                         <td class="text-secondary border-secondary">${macCell}</td>
                         <td class="text-secondary border-secondary">${escapeHtml(ap.model || '\u2014')}</td>
@@ -2203,7 +2347,7 @@
         const selAll = document.getElementById('wlcImportSelectAll');
         if (selAll) {
             selAll.checked = false;
-            selAll.disabled = !_wlcImportAps.some(ap => ap.ip_address && !ap.already_monitored);
+            selAll.disabled = !_wlcImportAps.some(isWlcImportApSelectable);
         }
         updateWlcImportSelectionUI();
     }
@@ -2720,7 +2864,7 @@
                 const fetchBtn = document.getElementById('btnWlcFetchAps');
                 if (fetchBtn) { fetchBtn.disabled = false; fetchBtn.innerHTML = 'Fetch Access Points'; }
                 const importBtn = document.getElementById('btnWlcImportAps');
-                if (importBtn) { importBtn.disabled = true; importBtn.innerHTML = 'Import Selected APs'; }
+                if (importBtn) { importBtn.disabled = true; importBtn.innerHTML = 'Import / Link Selected APs'; }
                 setTimeout(() => {
                     if (!importWlcModal.classList.contains('show')) return;
                     const ipEl = document.getElementById('wlcImportIp');
@@ -2815,9 +2959,9 @@
                 const selected = [];
                 document.querySelectorAll('.wlc-ap-checkbox:checked').forEach(cb => {
                     const ap = _wlcImportAps[Number(cb.getAttribute('data-idx'))];
-                    if (ap && ap.ip_address && !ap.already_monitored) selected.push(ap);
+                    if (isWlcImportApSelectable(ap)) selected.push(ap);
                 });
-                if (!selected.length) { showErrorToast('Select at least one access point to import'); return; }
+                if (!selected.length) { showErrorToast('Select at least one access point to import or link'); return; }
 
                 const payload = Object.assign({}, _wlcImportPayload, {
                     wlc_name: document.getElementById('wlcImportName').value.trim() || null,
@@ -2846,14 +2990,15 @@
                 }).then(r => r.json().catch(() => null).then(body => {
                     if (!r.ok) throw new Error(apiErrorDetail(body, 'Failed to import access points'));
                     return body;
-                })).then(() => {
+                })).then(body => {
                     _wlcImportBusy = false;
                     const modal = bootstrap.Modal.getInstance(importWlcModal);
                     if (modal) modal.hide();
+                    if (body && body.message) showSuccessToast(body.message);
                     triggerRefresh(false);
                 }).catch(e => {
                     _wlcImportBusy = false;
-                    importBtn.innerHTML = 'Import Selected APs';
+                    importBtn.innerHTML = 'Import / Link Selected APs';
                     updateWlcImportSelectionUI();
                     showErrorToast((e && e.message) || 'Failed to import access points');
                 });

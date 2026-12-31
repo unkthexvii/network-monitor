@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import ipaddress
 import logging
 import json
 import re
@@ -84,13 +85,13 @@ SNMP_OID_IOSXE_AP_UPTIME = "1.3.6.1.4.1.9.9.513.1.1.1.1.6"
 # AireOS AP group. Not exposed by older IOS-XE releases.
 SNMP_OID_IOSXE_AP_GROUP = "1.3.6.1.4.1.9.9.513.1.1.1.1.104"
 # Cisco AireOS mobile-station (client) table: AIRESPACE-WIRELESS-MIB
-# bsnMobileStationTable (1.3.6.1.4.1.14179.2.1.1.4), indexed by client MAC
-# (bsnMobileStationMacAddress). bsnMobileStationAPMacAddr names the radio MAC
-# of the AP the client is associated with.
-SNMP_OID_AIREOS_CLIENT_IP = "1.3.6.1.4.1.14179.2.1.1.4.1.2"
-SNMP_OID_AIREOS_CLIENT_USERNAME = "1.3.6.1.4.1.14179.2.1.1.4.1.3"
-SNMP_OID_AIREOS_CLIENT_AP_MAC = "1.3.6.1.4.1.14179.2.1.1.4.1.4"
-SNMP_OID_AIREOS_CLIENT_SSID = "1.3.6.1.4.1.14179.2.1.1.4.1.7"
+# bsnMobileStationTable (bsnEss 4 = 1.3.6.1.4.1.14179.2.1.4), indexed by client
+# MAC (bsnMobileStationMacAddress). bsnMobileStationAPMacAddr names the radio
+# MAC of the AP the client is associated with.
+SNMP_OID_AIREOS_CLIENT_IP = "1.3.6.1.4.1.14179.2.1.4.1.2"
+SNMP_OID_AIREOS_CLIENT_USERNAME = "1.3.6.1.4.1.14179.2.1.4.1.3"
+SNMP_OID_AIREOS_CLIENT_AP_MAC = "1.3.6.1.4.1.14179.2.1.4.1.4"
+SNMP_OID_AIREOS_CLIENT_SSID = "1.3.6.1.4.1.14179.2.1.4.1.7"
 # Cisco Catalyst 9800 (IOS-XE): CISCO-LWAPP-DOT11-CLIENT-MIB cldcClientTable
 # (1.3.6.1.4.1.9.9.599.1.3.1), indexed by client MAC
 # (cldcClientMacAddress); cldcApMacAddress holds the AP radio MAC.
@@ -127,6 +128,25 @@ SNMP_OID_ARUBA_IAP_AP_MODEL_NAME = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.6"
 SNMP_OID_ARUBA_IAP_AP_UPTIME = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.9"
 SNMP_OID_ARUBA_IAP_AP_STATUS = "1.3.6.1.4.1.14823.2.3.3.1.2.1.1.11"
 SNMP_OID_ARUBA_IAP_RADIO_CLIENTS = "1.3.6.1.4.1.14823.2.3.3.1.2.2.1.21"
+# Standard IEEE 802.1AB LLDP-MIB (vendor neutral: switches, routers,
+# controllers, APs and servers with an LLDP agent). The remote table is
+# indexed by lldpRemTimeMark + lldpRemLocalPortNum + lldpRemIndex; the
+# management-address table extends that index with the address subtype and
+# address octets so a neighbor's IPv4/IPv6 address can be derived from the OID.
+SNMP_OID_LLDP_LOC_CHASSIS_ID = "1.0.8802.1.1.2.1.3.2.0"
+SNMP_OID_LLDP_LOC_PORT_ID_SUBTYPE = "1.0.8802.1.1.2.1.3.7.1.2"
+SNMP_OID_LLDP_LOC_PORT_ID = "1.0.8802.1.1.2.1.3.7.1.3"
+SNMP_OID_LLDP_LOC_PORT_DESC = "1.0.8802.1.1.2.1.3.7.1.4"
+SNMP_OID_LLDP_REM_CHASSIS_ID_SUBTYPE = "1.0.8802.1.1.2.1.4.1.1.4"
+SNMP_OID_LLDP_REM_CHASSIS_ID = "1.0.8802.1.1.2.1.4.1.1.5"
+SNMP_OID_LLDP_REM_PORT_ID_SUBTYPE = "1.0.8802.1.1.2.1.4.1.1.6"
+SNMP_OID_LLDP_REM_PORT_ID = "1.0.8802.1.1.2.1.4.1.1.7"
+SNMP_OID_LLDP_REM_PORT_DESC = "1.0.8802.1.1.2.1.4.1.1.8"
+SNMP_OID_LLDP_REM_SYS_NAME = "1.0.8802.1.1.2.1.4.1.1.9"
+SNMP_OID_LLDP_REM_SYS_DESC = "1.0.8802.1.1.2.1.4.1.1.10"
+# lldpRemManAddrTable column .1 (lldpRemManAddrIfSubtype): walked only to
+# enumerate row indexes, which carry the remote management address.
+SNMP_OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE = "1.0.8802.1.1.2.1.4.2.1.1"
 SNMP_OID_UPS_BATTERY_STATUS = "1.3.6.1.2.1.33.1.2.1.0"
 SNMP_OID_UPS_BATTERY_CHARGE = "1.3.6.1.2.1.33.1.2.4.0"
 SNMP_OID_PRINTER_TONER = "1.3.6.1.2.1.43.11.1.1.9.1.1"
@@ -141,6 +161,7 @@ SNMP_TIMEOUT = 2
 SNMP_RETRIES = 1
 SNMP_MAX_WLAN_ROWS = 512
 SNMP_MAX_WLC_TABLE_ROWS = 2048
+SNMP_MAX_LLDP_ROWS = 1024
 SNMP_WLC_BULK_REPETITIONS = 25
 _SNMP_EXCEPTION_CLASSES = ("NoSuchObject", "NoSuchInstance", "EndOfMibView")
 
@@ -296,6 +317,10 @@ class WlcSnmpError(Exception):
     """User-facing error raised when an on-demand WLC SNMP query fails."""
 
 
+class LldpSnmpError(Exception):
+    """User-facing error raised when an on-demand LLDP SNMP query fails."""
+
+
 def normalize_mac_address(value):
     """Normalize a MAC address to uppercase colon form (AA:BB:CC:DD:EE:FF).
 
@@ -359,6 +384,14 @@ def _mac_from_suffix(suffix):
     if any(not (0 <= int(octet) <= 255) for octet in octets):
         return None
     return ":".join(f"{int(octet):02X}" for octet in octets)
+
+
+def _mac_to_index_suffix(mac):
+    """Dotted-decimal OID index suffix for a normalized or raw MAC string."""
+    norm = normalize_mac_address(mac)
+    if not norm:
+        return None
+    return ".".join(str(int(part, 16)) for part in norm.split(":"))
 
 
 def _is_ipv4_text(text):
@@ -500,20 +533,23 @@ def _make_ap_record(mac, name, ip_address, model, serial_number, client_count,
 
 def _build_ap_records(primary_rows, ip_map, model_map, serial_map, clients_by_mac,
                       status_map=None, status_check=None, ethernet_by_mac=None,
-                      mac_is_ethernet=False, group_by_mac=None, uptime_by_mac=None):
+                      mac_is_ethernet=False, group_by_mac=None, uptime_by_mac=None,
+                      include_inactive=False):
     """Build AP dicts from walked table columns.
 
     primary_rows enumerates the table via a readable column; its OID index
     suffix is the controller lookup MAC (radio/base MAC on Cisco, Ethernet
     MAC on Aruba). The AP's wired Ethernet MAC comes from a separate column on
     Cisco controllers; on Aruba the table index itself is the Ethernet MAC.
+    Down/disassociated APs are dropped unless include_inactive is set (used
+    when refreshing one already-linked AP so a down AP still resolves).
     """
     aps = []
     for suffix, raw_name in primary_rows:
         mac = _mac_from_suffix(suffix)
         if not mac:
             continue
-        if status_map is not None and status_check is not None:
+        if not include_inactive and status_map is not None and status_check is not None:
             raw_status = status_map.get(suffix)
             if raw_status is not None:
                 status_text = _snmp_value_to_str(raw_status).strip()
@@ -640,16 +676,34 @@ def _is_ap_associated_status(val_str) -> bool:
 
 
 async def _walk_snmp_column(engine, auth_data, device_ip, column,
-                            max_rows=SNMP_MAX_WLC_TABLE_ROWS):
+                            max_rows=SNMP_MAX_WLC_TABLE_ROWS, start_suffix=None,
+                            raise_errors=False):
     """Walk one SNMP table column via GETBULK.
 
     Returns a list of (index_suffix_tuple, raw_value) pairs, where the index
     suffix is the OID portion after the column OID. Stops when the walk leaves
     the column, hits an SNMP exception/transport error, or reaches max_rows.
+    With raise_errors=True transport errors are re-raised instead of returning
+    the rows collected so far (callers that must distinguish "no rows" from
+    "device stopped answering").
+
+    start_suffix optionally scopes the walk to one index sub-tree: the first
+    GETBULK starts at ``column.<start_suffix>`` and the walk stops as soon as
+    the agent moves past rows whose index starts with that prefix (used to
+    read one AP's rows instead of walking the whole table).
     """
     prefix = column + "."
-    current_oid = column
-    current_tuple = _oid_tuple(column)
+    start_suffix_text = str(start_suffix).strip(".") if start_suffix else ""
+    start_tuple = None
+    if start_suffix_text:
+        current_oid = prefix + start_suffix_text
+        try:
+            start_tuple = tuple(int(part) for part in start_suffix_text.split("."))
+        except ValueError:
+            return []
+    else:
+        current_oid = column
+    current_tuple = _oid_tuple(current_oid)
     rows = []
     try:
         target = UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES)
@@ -665,7 +719,19 @@ async def _walk_snmp_column(engine, auth_data, device_ip, column,
                 lookupMib=False,
             )
             errorIndication, errorStatus, _errorIndex, var_bind_table = await _result
-            if errorIndication or errorStatus or not var_bind_table:
+            if errorIndication or errorStatus:
+                if raise_errors:
+                    if errorIndication:
+                        if isinstance(errorIndication, BaseException):
+                            raise errorIndication
+                        raise RuntimeError(str(errorIndication))
+                    status_text = getattr(errorStatus, "prettyPrint", lambda: str(errorStatus))()
+                    # noSuchName means "this column does not exist" (end of
+                    # table); any other error is a real failure.
+                    if not str(status_text).strip().lower().startswith("nosuchname"):
+                        raise RuntimeError(f"SNMP error {status_text}")
+                break
+            if not var_bind_table:
                 break
             done = False
             for row in var_bind_table:
@@ -693,6 +759,11 @@ async def _walk_snmp_column(engine, auth_data, device_ip, column,
                         or oid_tuple <= current_tuple):
                     done = True
                     break
+                if start_tuple is not None and suffix[:len(start_tuple)] != start_tuple:
+                    # Left the requested index prefix: later rows belong to
+                    # other table entries, so stop instead of walking them.
+                    done = True
+                    break
                 rows.append((suffix, val))
                 current_oid = oid
                 current_tuple = oid_tuple
@@ -702,6 +773,8 @@ async def _walk_snmp_column(engine, auth_data, device_ip, column,
             if done:
                 break
     except Exception as e:
+        if raise_errors:
+            raise
         logger.debug(f"SNMP WLC column walk failed for {device_ip} ({column}): {e}")
     return rows
 
@@ -725,7 +798,7 @@ async def _walk_wlc_table_count(engine, auth_data, device_ip, column,
 # Each builder returns a list of AP dicts, or None when its primary table
 # column did not respond (so the next controller family can be tried).
 
-async def _fetch_wlc_aps_aireos(engine, auth_data, device_ip):
+async def _fetch_wlc_aps_aireos(engine, auth_data, device_ip, include_inactive=False):
     """Cisco AireOS: bsnAPTable + bsnAPIfLoadParametersTable."""
     primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_AIREOS_AP_NAME)
     if not primary:
@@ -747,10 +820,11 @@ async def _fetch_wlc_aps_aireos(engine, auth_data, device_ip):
     return _build_ap_records(primary, ips, models, serials, clients,
                              status_map=statuses, status_check=_is_ap_associated_status,
                              ethernet_by_mac=ethernet_macs,
-                             group_by_mac=groups, uptime_by_mac=uptimes)
+                             group_by_mac=groups, uptime_by_mac=uptimes,
+                             include_inactive=include_inactive)
 
 
-async def _fetch_wlc_aps_iosxe(engine, auth_data, device_ip):
+async def _fetch_wlc_aps_iosxe(engine, auth_data, device_ip, include_inactive=False):
     """Cisco Catalyst 9800 (IOS-XE): cLApTable + cLApExtTable."""
     primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_IOSXE_AP_NAME)
     if not primary:
@@ -780,7 +854,7 @@ async def _fetch_wlc_aps_iosxe(engine, auth_data, device_ip):
                              group_by_mac=groups, uptime_by_mac=uptimes)
 
 
-async def _fetch_wlc_aps_arubaos(engine, auth_data, device_ip):
+async def _fetch_wlc_aps_arubaos(engine, auth_data, device_ip, include_inactive=False):
     """ArubaOS controller: wlsxWlanAPTable + wlsxWlanRadioTable."""
     primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_ARUBAOS_AP_NAME)
     if not primary:
@@ -799,10 +873,11 @@ async def _fetch_wlc_aps_arubaos(engine, auth_data, device_ip):
     return _build_ap_records(primary, ips, models, serials, clients,
                              status_map=statuses, status_check=_is_ap_up_status,
                              mac_is_ethernet=True,
-                             group_by_mac=groups, uptime_by_mac=uptimes)
+                             group_by_mac=groups, uptime_by_mac=uptimes,
+                             include_inactive=include_inactive)
 
 
-async def _fetch_wlc_aps_aruba_instant(engine, auth_data, device_ip):
+async def _fetch_wlc_aps_aruba_instant(engine, auth_data, device_ip, include_inactive=False):
     """Aruba Instant: aiAccessPointTable + aiRadioTable."""
     primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_WLC_ARUBA_IAP_AP_NAME)
     if not primary:
@@ -817,7 +892,8 @@ async def _fetch_wlc_aps_aruba_instant(engine, auth_data, device_ip):
     )
     return _build_ap_records(primary, ips, models, serials, clients,
                              status_map=statuses, status_check=_is_ap_up_status,
-                             mac_is_ethernet=True, uptime_by_mac=uptimes)
+                             mac_is_ethernet=True, uptime_by_mac=uptimes,
+                             include_inactive=include_inactive)
 
 
 def _extract_scalar(var_binds, oid):
@@ -907,22 +983,32 @@ _WLC_CLIENT_COLUMNS = {
 
 
 async def _fetch_wlc_clients(engine, auth_data, device_ip, target_mac, platform):
-    """List clients associated to one AP (radio MAC) on a Cisco WLC.
+    """List clients associated to one AP on a Cisco WLC.
 
-    The client table is indexed by client MAC; a column identifies the AP
-    radio MAC. Returns a list of {mac, ip_address, username, ssid} sorted by
-    MAC. An absent/empty table yields [], so a refresh never fails because the
-    client table is unavailable.
+    target_mac may be a single normalized MAC or an iterable of MACs (the AP's
+    controller/radio MAC and, when reported, its Ethernet MAC) so controllers
+    that key client rows by either MAC still match. The client table is
+    indexed by client MAC; a column identifies the AP MAC. Returns a list of
+    {mac, ip_address, username, ssid} sorted by MAC. An absent/empty table
+    yields [], so a refresh never fails because the client table is
+    unavailable.
     """
     columns = _WLC_CLIENT_COLUMNS.get(platform)
     if not columns:
         return []
     ap_mac_oid, ip_oid, username_oid, ssid_oid = columns
 
+    if isinstance(target_mac, str):
+        targets = {target_mac}
+    else:
+        targets = {mac for mac in (target_mac or []) if mac}
+    if not targets:
+        return []
+
     primary = await _walk_snmp_column(engine, auth_data, device_ip, ap_mac_oid)
     matched = []
     for suffix, raw_ap_mac in primary:
-        if _snmp_mac_to_str(raw_ap_mac) != target_mac:
+        if _snmp_mac_to_str(raw_ap_mac) not in targets:
             continue
         client_mac = _mac_from_suffix(suffix)
         if client_mac:
@@ -951,37 +1037,40 @@ async def _fetch_wlc_clients(engine, auth_data, device_ip, target_mac, platform)
 async def _fetch_wlc_cdp_neighbors(engine, auth_data, device_ip, target_mac=None):
     """Read cached CDP neighbors learned by APs via CISCO-LWAPP-CDP-MIB.
 
-    When target_mac is given only that AP's neighbor rows are returned. An
-    absent/unsupported table yields an empty list, so client-count refreshes
-    never fail just because CDP is unavailable.
+    When target_mac is given only that AP's neighbor rows are read: every
+    column walk starts at the AP's radio-MAC index prefix so a large
+    controller's cache table is never walked in full. An absent/unsupported
+    table yields an empty list, so client-count refreshes never fail just
+    because CDP is unavailable.
     """
-    primary = await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_CDP_AP_CACHE_NEIGH_NAME)
-    if target_mac:
+    target = normalize_mac_address(target_mac) if target_mac else None
+    scope = _mac_to_index_suffix(target) if target else None
+    if target_mac and not scope:
+        return []
+
+    primary = await _walk_snmp_column(
+        engine, auth_data, device_ip, SNMP_OID_CDP_AP_CACHE_NEIGH_NAME,
+        start_suffix=scope,
+    )
+    if target:
         primary = [
             (suffix, val) for suffix, val in primary
-            if _mac_from_suffix(suffix) == target_mac
+            if _mac_from_suffix(suffix) == target
         ]
     if not primary:
         return []
 
-    local_interfaces = _rows_to_map(
-        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_CDP_AP_CACHE_LOCAL_INTERFACE)
-    )
-    addr_types = _rows_to_map(
-        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_CDP_AP_CACHE_NEIGH_ADDR_TYPE)
-    )
-    addrs = _rows_to_map(
-        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_CDP_AP_CACHE_NEIGH_ADDR)
-    )
-    ports = _rows_to_map(
-        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_CDP_AP_CACHE_NEIGH_INTERFACE)
-    )
-    platforms = _rows_to_map(
-        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_CDP_AP_CACHE_PLATFORM)
-    )
-    versions = _rows_to_map(
-        await _walk_snmp_column(engine, auth_data, device_ip, SNMP_OID_CDP_AP_CACHE_NEIGH_VERSION)
-    )
+    async def _column(oid):
+        return _rows_to_map(await _walk_snmp_column(
+            engine, auth_data, device_ip, oid, start_suffix=scope,
+        ))
+
+    local_interfaces = await _column(SNMP_OID_CDP_AP_CACHE_LOCAL_INTERFACE)
+    addr_types = await _column(SNMP_OID_CDP_AP_CACHE_NEIGH_ADDR_TYPE)
+    addrs = await _column(SNMP_OID_CDP_AP_CACHE_NEIGH_ADDR)
+    ports = await _column(SNMP_OID_CDP_AP_CACHE_NEIGH_INTERFACE)
+    platforms = await _column(SNMP_OID_CDP_AP_CACHE_PLATFORM)
+    versions = await _column(SNMP_OID_CDP_AP_CACHE_NEIGH_VERSION)
 
     neighbors = []
     for suffix, raw_name in primary:
@@ -1003,7 +1092,7 @@ async def _fetch_wlc_cdp_neighbors(engine, auth_data, device_ip, target_mac=None
     return neighbors
 
 
-async def _fetch_wlc_aps_with_platform(engine, auth_data, device_ip):
+async def _fetch_wlc_aps_with_platform(engine, auth_data, device_ip, include_inactive=False):
     """Probe identity, try controller families, return (platform, ap_list)."""
     sys_descr, sys_name = await _get_wlc_identity(engine, auth_data, device_ip)
 
@@ -1013,7 +1102,7 @@ async def _fetch_wlc_aps_with_platform(engine, auth_data, device_ip):
         builders.sort(key=lambda item: 0 if item[0] == platform else 1)
 
     for name, builder in builders:
-        aps = await builder(engine, auth_data, device_ip)
+        aps = await builder(engine, auth_data, device_ip, include_inactive=include_inactive)
         if aps is not None:
             return name, aps
 
@@ -1061,7 +1150,12 @@ async def fetch_wlc_ap_details(device_ip, snmp_version, ap_mac, community=None,
     if engine is None:
         engine = await get_snmp_engine()
 
-    platform, aps = await _fetch_wlc_aps_with_platform(engine, auth_data, device_ip)
+    # include_inactive: a linked AP that is currently down/disassociated is
+    # still listed in the controller's AP table and must resolve here rather
+    # than failing as "WLC did not report this AP".
+    platform, aps = await _fetch_wlc_aps_with_platform(
+        engine, auth_data, device_ip, include_inactive=True,
+    )
     match = next((ap for ap in aps if ap.get("mac") == target_mac), None)
     if match is None:
         return None
@@ -1069,8 +1163,15 @@ async def fetch_wlc_ap_details(device_ip, snmp_version, ap_mac, community=None,
     clients_supported = platform in _WLC_CLIENT_COLUMNS
     clients = []
     if clients_supported:
+        # Match the controller lookup MAC and, when the controller reports a
+        # separate Ethernet MAC, that too: some agents key the client table by
+        # one or the other.
+        client_targets = {target_mac}
+        ethernet_mac = normalize_mac_address(match.get("ethernet_mac")) if match.get("ethernet_mac") else None
+        if ethernet_mac:
+            client_targets.add(ethernet_mac)
         clients = await _fetch_wlc_clients(
-            engine, auth_data, device_ip, target_mac, platform,
+            engine, auth_data, device_ip, client_targets, platform,
         )
 
     cdp_supported = platform in ("aireos", "iosxe")
@@ -1431,3 +1532,257 @@ async def fetch_snmp_data(device_ip, snmp_version, community=None, v3_user=None,
     except Exception as e:
         logger.error(f"SNMP Exception for {device_ip}: {e}", exc_info=True)
         return None
+
+
+# ── LLDP-MIB neighbors (on-demand, vendor neutral) ──────────────────────────
+
+def _lldp_network_address_text(raw_value):
+    """Decode an LldpChassisId/LldpPortId networkAddress identifier.
+
+    LLDP encodes the identifier as one IANA AddressFamilyNumbers octet
+    (1 = IPv4, 2 = IPv6) followed by the address octets. Some agents return a
+    bare address instead, which is accepted too; anything else is undecodable.
+    """
+    if raw_value is None:
+        return None
+    as_octets = getattr(raw_value, "asOctets", None)
+    raw = None
+    if callable(as_octets):
+        try:
+            raw = bytes(as_octets())
+        except Exception:
+            raw = None
+    if raw is not None:
+        if len(raw) == 5 and raw[0] == 1:
+            return ".".join(str(b) for b in raw[1:])
+        if len(raw) == 17 and raw[0] == 2:
+            return str(ipaddress.IPv6Address(raw[1:]))
+        if len(raw) == 4:
+            return ".".join(str(b) for b in raw)
+        if len(raw) == 16:
+            return str(ipaddress.IPv6Address(raw))
+        return None
+    return _snmp_ip_to_str(raw_value)
+
+
+def _lldp_identifier_text(subtype, raw_value, mac_subtype, network_subtype):
+    """Decode an LldpChassisId / LldpPortId value using its subtype.
+
+    macAddress and networkAddress identifiers are binary, so they are
+    formatted from raw octets (MAC / IPv4 / IPv6); all other subtypes are
+    text identifiers. Undecodable binary identifiers return None instead of
+    leaking raw bytes as text.
+    """
+    if raw_value is None or subtype is None:
+        return None
+    if subtype == mac_subtype:
+        return _snmp_mac_to_str(raw_value)
+    if subtype == network_subtype:
+        return _lldp_network_address_text(raw_value)
+    return _text_or_none(raw_value)
+
+
+def _lldp_man_addr_from_suffix(suffix):
+    """Extract a remote management address from an lldpRemManAddrTable index.
+
+    Index layout: timeMark.localPortNum.remIndex.manAddrSubtype.manAddr...
+    (the manAddr octet string is a length-prefixed table index, so the octet
+    length is stripped when present). Supports IPv4 (subtype 1), IPv6
+    (subtype 2) and MAC (subtype 6); other address families return None.
+    """
+    if not suffix or len(suffix) < 5:
+        return None
+    subtype = suffix[3]
+    rest = list(suffix[4:])
+    if subtype == 1:
+        if len(rest) == 5 and rest[0] == 4:
+            rest = rest[1:]
+        if len(rest) == 4:
+            return ".".join(str(b) for b in rest)
+        return None
+    if subtype == 2:
+        if len(rest) == 17 and rest[0] == 16:
+            rest = rest[1:]
+        if len(rest) == 16:
+            return str(ipaddress.IPv6Address(bytes(rest)))
+        return None
+    if subtype == 6:
+        if len(rest) == 7 and rest[0] == 6:
+            rest = rest[1:]
+        if len(rest) == 6:
+            return ":".join(f"{b:02X}" for b in rest)
+    return None
+
+
+def _pick_man_addr(addresses):
+    """Pick one management address per neighbor, preferring IPv4."""
+    if not addresses:
+        return None
+    for addr in addresses:
+        if _is_ipv4_text(addr):
+            return addr
+    return addresses[0]
+
+
+async def fetch_lldp_neighbors(device_ip, snmp_version, community=None, v3_user=None,
+                               v3_auth=None, v3_priv=None, engine=None):
+    """Read the standard LLDP-MIB remote neighbor table from any SNMP device.
+
+    Returns {"supported": bool, "neighbors": [...]} where every neighbor is
+    {local_port, local_port_num, name, ip_address, port, port_description,
+    chassis_id, description}. "supported" is False when the agent does not
+    expose LLDP-MIB at all (enabling the UI to say so); a supported agent
+    with no neighbors returns supported=True and an empty list. Raises
+    LldpSnmpError when the device cannot be queried (timeout/auth error).
+    """
+    auth_data = _build_snmp_auth_data(device_ip, snmp_version, community, v3_user, v3_auth, v3_priv)
+    if auth_data is None:
+        raise LldpSnmpError("SNMP is not enabled or credentials are incomplete")
+    if engine is None:
+        engine = await get_snmp_engine()
+
+    target = UdpTransportTarget((device_ip, 161), timeout=SNMP_TIMEOUT, retries=SNMP_RETRIES)
+    try:
+        _result = await getCmd(
+            engine,
+            auth_data,
+            target,
+            ContextData(),
+            ObjectType(ObjectIdentity(SNMP_OID_LLDP_LOC_CHASSIS_ID)),
+            lookupMib=False,
+        )
+        errorIndication, errorStatus, _errorIndex, varBinds = await _result
+    except Exception as e:
+        logger.info(f"LLDP probe failed for {device_ip}: {e}")
+        raise LldpSnmpError(
+            f"Device did not respond to SNMP ({e}) — check IP, credentials and SNMP access"
+        )
+    if errorIndication:
+        logger.info(f"LLDP probe failed for {device_ip}: {errorIndication}")
+        raise LldpSnmpError(
+            f"Device did not respond to SNMP ({errorIndication}) — check IP, credentials and SNMP access"
+        )
+    no_such_name_error = False
+    if errorStatus:
+        status_text = getattr(errorStatus, "prettyPrint", lambda: str(errorStatus))()
+        if str(status_text).strip().lower().startswith("nosuchname"):
+            # SNMPv1-style answer for an object the agent does not implement.
+            no_such_name_error = True
+        else:
+            logger.info(f"LLDP probe rejected for {device_ip}: {status_text}")
+            raise LldpSnmpError(
+                f"Device rejected the SNMP request ({status_text}) — check credentials and SNMP access"
+            )
+
+    async def _walk(oid, **kwargs):
+        """Walk for LLDP, turning transport failures into a user-facing error.
+
+        A failed walk must not look like "no neighbors": that would silently
+        replace a previously fetched snapshot with an empty list.
+        """
+        try:
+            return await _walk_snmp_column(
+                engine, auth_data, device_ip, oid, raise_errors=True, **kwargs,
+            )
+        except Exception as e:
+            logger.info(f"LLDP walk failed for {device_ip} ({oid}): {e}")
+            raise LldpSnmpError(
+                f"Device did not complete the SNMP query ({e}) — check IP, credentials and SNMP access"
+            )
+
+    supported = (not no_such_name_error) and any(
+        vb[0].prettyPrint() == SNMP_OID_LLDP_LOC_CHASSIS_ID and not _is_snmp_exception(vb[1])
+        for vb in (varBinds or [])
+    )
+    async def _column(oid):
+        rows = await _walk(oid, max_rows=SNMP_MAX_LLDP_ROWS)
+        return _rows_to_map(rows)
+
+    sys_names = None
+    if not supported:
+        # No LLDP local chassis object: confirm the remote table is absent too
+        # (some agents only implement parts of the MIB). The rows read here
+        # double as the remote neighbor list when the table does exist.
+        sys_names = await _walk(SNMP_OID_LLDP_REM_SYS_NAME, max_rows=SNMP_MAX_LLDP_ROWS)
+        if not sys_names:
+            return {"supported": False, "neighbors": []}
+    if sys_names is None:
+        sys_names = await _walk(SNMP_OID_LLDP_REM_SYS_NAME, max_rows=SNMP_MAX_LLDP_ROWS)
+        if not sys_names:
+            return {"supported": True, "neighbors": []}
+
+    chassis_subtypes = await _column(SNMP_OID_LLDP_REM_CHASSIS_ID_SUBTYPE)
+    chassis_ids = await _column(SNMP_OID_LLDP_REM_CHASSIS_ID)
+    port_subtypes = await _column(SNMP_OID_LLDP_REM_PORT_ID_SUBTYPE)
+    port_ids = await _column(SNMP_OID_LLDP_REM_PORT_ID)
+    port_descs = await _column(SNMP_OID_LLDP_REM_PORT_DESC)
+    sys_descs = await _column(SNMP_OID_LLDP_REM_SYS_DESC)
+
+    # Local port number -> human-readable local interface (description first).
+    local_port_descs = await _column(SNMP_OID_LLDP_LOC_PORT_DESC)
+    local_port_subtypes = await _column(SNMP_OID_LLDP_LOC_PORT_ID_SUBTYPE)
+    local_port_ids = await _column(SNMP_OID_LLDP_LOC_PORT_ID)
+    local_ports = {}
+    for suffix, raw_desc in local_port_descs.items():
+        if not suffix:
+            continue
+        text = _text_or_none(raw_desc)
+        if text:
+            local_ports[suffix[0]] = text
+    for suffix, raw_id in local_port_ids.items():
+        if not suffix or suffix[0] in local_ports:
+            continue
+        subtype = _snmp_int_value(local_port_subtypes.get(suffix))
+        text = _lldp_identifier_text(
+            subtype, raw_id, mac_subtype=3, network_subtype=4,
+        )
+        if text:
+            local_ports[suffix[0]] = text
+
+    # Remote management addresses, keyed by the first 3 index components.
+    man_addrs = {}
+    man_rows = await _walk(
+        SNMP_OID_LLDP_REM_MAN_ADDR_IF_SUBTYPE, max_rows=SNMP_MAX_LLDP_ROWS,
+    )
+    for suffix, _raw in man_rows:
+        if len(suffix) < 5:
+            continue
+        addr = _lldp_man_addr_from_suffix(suffix)
+        if addr:
+            man_addrs.setdefault(tuple(suffix[:3]), []).append(addr)
+
+    neighbors = []
+    for suffix, raw_name in sys_names:
+        if len(suffix) < 3:
+            continue
+        time_mark, local_port_num, rem_index = suffix[0], suffix[1], suffix[2]
+        key = (time_mark, local_port_num, rem_index)
+        chassis_subtype = _snmp_int_value(chassis_subtypes.get(suffix))
+        port_subtype = _snmp_int_value(port_subtypes.get(suffix))
+        chassis_id = _lldp_identifier_text(
+            chassis_subtype, chassis_ids.get(suffix), mac_subtype=4, network_subtype=5,
+        )
+        port_id = _lldp_identifier_text(
+            port_subtype, port_ids.get(suffix), mac_subtype=3, network_subtype=4,
+        )
+        port_desc = _text_or_none(port_descs.get(suffix))
+        sys_desc = _text_or_none(sys_descs.get(suffix))
+        ip_address = _pick_man_addr(man_addrs.get(key))
+        local_port = local_ports.get(local_port_num)
+        neighbors.append({
+            "local_port": local_port or f"Port {local_port_num}",
+            "local_port_num": local_port_num,
+            "name": _text_or_none(raw_name) or ip_address or chassis_id or f"Neighbor {rem_index}",
+            "ip_address": ip_address,
+            "port": port_desc or port_id,
+            "port_description": port_desc,
+            "chassis_id": chassis_id,
+            "description": sys_desc,
+        })
+
+    neighbors.sort(key=lambda n: (
+        str(n["local_port"]).lower(),
+        (n["name"] or "").lower(),
+        n["local_port_num"],
+    ))
+    return {"supported": True, "neighbors": neighbors}

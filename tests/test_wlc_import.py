@@ -133,6 +133,101 @@ async def test_preview_marks_aps_already_monitored_by_ip_or_mac(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_preview_reports_existing_access_point_linkability(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            wlc_id = await _add_device(
+                session, ip_address="10.0.0.5", name="WLC-Main",
+                device_type="Wireless Controller (WLC)",
+            )
+            other_wlc_id = await _add_device(
+                session, ip_address="10.0.0.6", name="WLC-Other",
+                device_type="Wireless Controller (WLC)",
+            )
+            await _add_device(
+                session, ip_address="10.0.0.51", name="AP-Linked-By-IP",
+                device_type="Access Point",
+            )
+            await _add_device(
+                session, ip_address="10.0.0.99", name="AP-Linked-By-Mac",
+                device_type="Access Point", ap_mac="aa:bb:cc:dd:ee:03",
+            )
+            await _add_device(session, ip_address="10.0.0.52", name="Switch-At-Ap-Ip")
+            await _add_device(
+                session, ip_address="10.0.0.53", name="AP-Other-WLC",
+                device_type="Access Point", wlc_device_id=other_wlc_id,
+            )
+            await _add_device(
+                session, ip_address="10.0.0.54", name="AP-Same-WLC",
+                device_type="Access Point", wlc_device_id=wlc_id,
+            )
+            await _add_device(
+                session, ip_address="10.0.0.55", name="AP-Conflicting-Mac",
+                device_type="Access Point", ap_mac="00:11:22:33:44:99",
+            )
+            controller_aps = [
+                {"mac": "00:11:22:33:44:01", "name": "AP-By-IP", "ip_address": "10.0.0.51"},
+                {"mac": "00:11:22:33:44:02", "name": "AP-At-Switch-Ip", "ip_address": "10.0.0.52"},
+                {"mac": "AA:BB:CC:DD:EE:03", "name": "AP-By-Mac", "ip_address": "10.0.0.56"},
+                {"mac": "00:11:22:33:44:04", "name": "AP-Other-Wlc", "ip_address": "10.0.0.53"},
+                {"mac": "00:11:22:33:44:05", "name": "AP-Same-Wlc", "ip_address": "10.0.0.54"},
+                {"mac": "00:11:22:33:44:06", "name": "AP-Bad-Mac", "ip_address": "10.0.0.55"},
+                {"mac": "00:11:22:33:44:07", "name": "AP-Brand-New", "ip_address": "10.0.0.57"},
+            ]
+            with patch("core.snmp_engine.fetch_wlc_access_points",
+                       new=AsyncMock(return_value=controller_aps)):
+                resp = await preview_wlc_access_points(
+                    WlcApPreviewRequest(wlc_ip="10.0.0.5", snmp_version="v2c",
+                                        snmp_community="public"),
+                    session=session,
+                )
+
+            result = {ap["name"]: ap for ap in resp["aps"]}
+            by_ip = result["AP-By-IP"]
+            assert by_ip["already_monitored"] is True
+            assert by_ip["existing_device_name"] == "AP-Linked-By-IP"
+            assert by_ip["existing_device_type"] == "Access Point"
+            assert by_ip["linkable"] is True
+            assert by_ip["skip_reason"] is None
+
+            at_switch = result["AP-At-Switch-Ip"]
+            assert at_switch["already_monitored"] is True
+            assert at_switch["existing_device_type"] == "Switch"
+            assert at_switch["linkable"] is False
+            assert at_switch["skip_reason"] == "not_access_point"
+
+            by_mac = result["AP-By-Mac"]
+            assert by_mac["already_monitored"] is True
+            assert by_mac["existing_device_name"] == "AP-Linked-By-Mac"
+            assert by_mac["linkable"] is True
+
+            other = result["AP-Other-Wlc"]
+            assert other["already_monitored"] is True
+            assert other["linkable"] is False
+            assert other["skip_reason"] == "linked_to_other_wlc"
+
+            same = result["AP-Same-Wlc"]
+            assert same["linkable"] is True
+            assert same["skip_reason"] is None
+
+            bad_mac = result["AP-Bad-Mac"]
+            assert bad_mac["already_monitored"] is True
+            assert bad_mac["linkable"] is False
+            assert bad_mac["skip_reason"] == "mac_conflict"
+
+            brand_new = result["AP-Brand-New"]
+            assert brand_new["already_monitored"] is False
+            assert brand_new["existing_device_id"] is None
+            assert brand_new["existing_device_name"] is None
+            assert brand_new["existing_device_type"] is None
+            assert brand_new["linkable"] is False
+            assert brand_new["skip_reason"] is None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_preview_requires_snmp_credentials(tmp_path):
     engine, session_factory = await _make_db(tmp_path)
     try:
@@ -307,6 +402,7 @@ async def test_import_creates_wlc_and_linked_ping_only_aps(tmp_path):
                 "wlc_device_id": resp["wlc_device_id"],
                 "wlc_created": True,
                 "added_count": 2,
+                "linked_count": 0,
                 "skipped_count": 0,
             }
             # Credentials are never echoed in the response.
@@ -376,6 +472,265 @@ async def test_import_uptime_only_still_records_snapshot_time(tmp_path):
             assert status.ap_uptime == "0d 01:00:00"
             assert status.client_count is None
             assert status.client_count_updated_at is not None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_links_existing_access_point_and_preserves_user_fields(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            old_time = datetime(2025, 1, 1, 12, 0, 0)
+            ap_id = await _add_device(
+                session,
+                name="AP-Old-Name",
+                ip_address="10.0.0.51",
+                device_type="Access Point",
+                site="Branch",
+                location="Closet",
+                rack="R9",
+                remark="keep me",
+                enabled=False,
+                check_interval=300,
+                snmp_version="None",
+                model=None,
+            )
+            status = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap_id)
+            )).scalar_one()
+            status.status = "ONLINE"
+            status.client_count = 99
+            status.client_count_updated_at = old_time
+            status.serial_number = "KEEP-SERIAL"
+            await session.commit()
+
+            req = _import_req([
+                _ap("aa-bb-cc-dd-ee-01", "10.0.0.51", name="AP-Controller-Name",
+                    ethernet_mac="aa-bb-cc-dd-ee-f1", ap_group="Lobby-Group",
+                    ap_uptime="13d 21:50:15", client_count=4, serial_number="FOC123"),
+            ])
+            with patch("api.devices.device_cache.refresh_from_db", new=AsyncMock()):
+                resp = await import_wlc_access_points(req, session=session)
+
+            assert resp["added_count"] == 0
+            assert resp["linked_count"] == 1
+            assert resp["skipped_count"] == 0
+            assert resp["message"] == "0 access point(s) imported, 1 existing linked"
+
+            wlc = await session.get(Device, resp["wlc_device_id"])
+            ap = await session.get(Device, ap_id)
+            # Identity, linkage and controller-reported metadata are updated.
+            assert ap.wlc_device_id == wlc.id
+            assert ap.ap_mac == "AA:BB:CC:DD:EE:01"
+            assert ap.ap_ethernet_mac == "AA:BB:CC:DD:EE:F1"
+            assert ap.ap_group == "Lobby-Group"
+            assert ap.model == "AIR-AP3802I-B-K9"
+            # User-owned monitoring settings and import site fields are preserved.
+            assert ap.name == "AP-Old-Name"
+            assert ap.ip_address == "10.0.0.51"
+            assert (ap.site, ap.location, ap.rack) == ("Branch", "Closet", "R9")
+            assert ap.remark == "keep me"
+            assert ap.enabled is False
+            assert ap.check_interval == 300
+            assert ap.snmp_version == "None"
+            assert ap.device_type == "Access Point"
+
+            status = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap_id)
+            )).scalar_one()
+            assert status.status == "ONLINE"
+            assert status.client_count == 4
+            assert status.client_count_updated_at > old_time
+            assert status.ap_uptime == "13d 21:50:15"
+            # An existing serial number is not overwritten.
+            assert status.serial_number == "KEEP-SERIAL"
+
+            # The existing AP was linked, not duplicated.
+            all_devices = (await session.execute(select(Device))).scalars().all()
+            assert len(all_devices) == 2
+            assert [d.id for d in all_devices if d.device_type == "Access Point"] == [ap_id]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_link_creates_missing_status_row(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            ap_id = await _add_device(
+                session, name="AP-No-Status", ip_address="10.0.0.51",
+                device_type="Access Point",
+            )
+            # Simulate a legacy device row without a status snapshot.
+            await session.execute(
+                DeviceStatus.__table__.delete().where(DeviceStatus.device_id == ap_id)
+            )
+            await session.commit()
+
+            req = _import_req([
+                _ap("00:11:22:33:44:01", "10.0.0.51", client_count=0,
+                    ap_uptime="1d 00:00:00", serial_number="FOC123"),
+            ])
+            with patch("api.devices.device_cache.refresh_from_db", new=AsyncMock()):
+                resp = await import_wlc_access_points(req, session=session)
+
+            assert resp["linked_count"] == 1
+            status = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap_id)
+            )).scalar_one()
+            assert status.status == "UNKNOWN"
+            assert status.client_count == 0
+            assert status.client_count_updated_at is not None
+            assert status.ap_uptime == "1d 00:00:00"
+            assert status.serial_number == "FOC123"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_skips_unlinkable_existing_devices(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            other_wlc_id = await _add_device(
+                session, ip_address="10.0.0.6", name="WLC-Other",
+                device_type="Wireless Controller (WLC)",
+            )
+            switch_id = await _add_device(session, ip_address="10.0.0.52", name="Switch")
+            other_ap_id = await _add_device(
+                session, ip_address="10.0.0.53", name="AP-Other-WLC",
+                device_type="Access Point", wlc_device_id=other_wlc_id,
+                ap_mac="00:11:22:33:44:33",
+            )
+            conflict_ap_id = await _add_device(
+                session, ip_address="10.0.0.54", name="AP-Conflict",
+                device_type="Access Point", ap_mac="00:11:22:33:44:99",
+            )
+            # Matched by MAC, but its controller-reported address is owned by
+            # an unrelated non-AP device, so it must not be moved there.
+            move_ap_id = await _add_device(
+                session, ip_address="10.0.0.96", name="AP-Move",
+                device_type="Access Point", ap_mac="00:11:22:33:44:06",
+            )
+            owner_id = await _add_device(session, ip_address="10.0.0.56", name="Core-Switch")
+
+            req = _import_req([
+                _ap("00:11:22:33:44:02", "10.0.0.52", name="AP-At-Switch-Ip"),
+                _ap("00:11:22:33:44:03", "10.0.0.53", name="AP-Other-Wlc"),
+                _ap("00:11:22:33:44:04", "10.0.0.54", name="AP-Conflict"),
+                _ap("00:11:22:33:44:06", "10.0.0.56", name="AP-Move-Conflict"),
+                _ap("00:11:22:33:44:07", "10.0.0.57", name="AP-New"),
+            ])
+            with patch("api.devices.device_cache.refresh_from_db", new=AsyncMock()):
+                resp = await import_wlc_access_points(req, session=session)
+
+            assert resp["added_count"] == 1
+            assert resp["linked_count"] == 0
+            assert resp["skipped_count"] == 4
+            assert resp["message"] == "1 access point(s) imported"
+
+            switch = await session.get(Device, switch_id)
+            assert switch.wlc_device_id is None and switch.ap_mac is None
+            other_ap = await session.get(Device, other_ap_id)
+            assert other_ap.wlc_device_id == other_wlc_id
+            assert other_ap.ap_mac == "00:11:22:33:44:33"
+            conflict_ap = await session.get(Device, conflict_ap_id)
+            assert conflict_ap.wlc_device_id is None
+            assert conflict_ap.ap_mac == "00:11:22:33:44:99"
+            move_ap = await session.get(Device, move_ap_id)
+            assert move_ap.wlc_device_id is None
+            assert move_ap.ip_address == "10.0.0.96"
+            owner = await session.get(Device, owner_id)
+            assert owner.ip_address == "10.0.0.56" and owner.wlc_device_id is None
+
+            wlc = await session.get(Device, resp["wlc_device_id"])
+            auto_linked = (await session.execute(
+                select(Device).where(Device.wlc_device_id == wlc.id)
+            )).scalars().all()
+            assert [(d.name, d.ip_address) for d in auto_linked] == [("AP-New", "10.0.0.57")]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_refreshes_ap_already_linked_to_same_wlc(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            old_time = datetime(2025, 1, 1, 12, 0, 0)
+            wlc_id, ap_id = await _seed_linked_ap(
+                session,
+                ap_overrides={"name": "AP-Custom", "ap_mac": "00:11:22:33:44:55"},
+                client_count=7, updated_at=old_time,
+            )
+            status = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap_id)
+            )).scalar_one()
+            status.serial_number = "OLD-SERIAL"
+            await session.commit()
+
+            req = _import_req([
+                _ap("00:11:22:33:44:55", "10.0.0.51", name="AP-Controller", client_count=0,
+                    ap_group="New-Group", ap_uptime="1d 00:00:00", serial_number="NEW-SERIAL"),
+            ], snmp_community="")
+            with patch("api.devices.device_cache.refresh_from_db", new=AsyncMock()):
+                resp = await import_wlc_access_points(req, session=session)
+
+            assert resp["wlc_created"] is False
+            assert resp["wlc_device_id"] == wlc_id
+            assert resp["added_count"] == 0
+            assert resp["linked_count"] == 1
+            assert resp["skipped_count"] == 0
+            assert len((await session.execute(select(Device))).scalars().all()) == 2
+
+            ap = await session.get(Device, ap_id)
+            assert ap.name == "AP-Custom"
+            assert ap.wlc_device_id == wlc_id
+            assert ap.ap_group == "New-Group"
+            status = (await session.execute(
+                select(DeviceStatus).where(DeviceStatus.device_id == ap_id)
+            )).scalar_one()
+            assert status.client_count == 0
+            assert status.client_count_updated_at > old_time
+            assert status.ap_uptime == "1d 00:00:00"
+            assert status.serial_number == "OLD-SERIAL"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_relocation_frees_old_ip_for_new_ap(tmp_path):
+    engine, session_factory = await _make_db(tmp_path)
+    try:
+        async with session_factory() as session:
+            ap_id = await _add_device(
+                session, ip_address="10.0.0.60", name="AP-Move",
+                device_type="Access Point", ap_mac="00:11:22:33:44:10",
+            )
+            req = _import_req([
+                # Matched by radio MAC: the controller reports a new address,
+                # so the existing AP moves and its previous IP becomes free.
+                _ap("00:11:22:33:44:10", "10.0.0.51", name="AP-Move"),
+                _ap("00:11:22:33:44:11", "10.0.0.60", name="AP-Takes-Old-Ip"),
+            ])
+            with patch("api.devices.device_cache.refresh_from_db", new=AsyncMock()):
+                resp = await import_wlc_access_points(req, session=session)
+
+            assert resp["added_count"] == 1
+            assert resp["linked_count"] == 1
+            assert resp["skipped_count"] == 0
+            wlc_id = resp["wlc_device_id"]
+            ap = await session.get(Device, ap_id)
+            assert ap.ip_address == "10.0.0.51"
+            assert ap.wlc_device_id == wlc_id
+            new_ap = (await session.execute(
+                select(Device).where(Device.name == "AP-Takes-Old-Ip")
+            )).scalars().one()
+            assert new_ap.ip_address == "10.0.0.60"
+            assert new_ap.wlc_device_id == wlc_id
+            assert new_ap.ap_mac == "00:11:22:33:44:11"
     finally:
         await engine.dispose()
 
@@ -952,6 +1307,8 @@ async def test_init_db_migrates_wlc_columns_on_existing_database(tmp_path):
         assert "ap_uptime" in status_cols
         assert "ap_cdp_data" in status_cols
         assert "ap_clients_data" in status_cols
+        assert "lldp_data" in status_cols
+        assert "lldp_updated_at" in status_cols
         # Idempotent: a second run adds nothing and does not raise.
         await db_session.init_db()
     finally:

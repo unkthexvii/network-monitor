@@ -72,6 +72,8 @@ def _device_to_dict(device: Device, status_rec: Optional[DeviceStatus]) -> dict:
         "client_count_updated_at": status_rec.client_count_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.client_count_updated_at else None,
         "ap_cdp_data": _safe_json_loads(status_rec.ap_cdp_data) if status_rec else None,
         "ap_clients_data": _safe_json_loads(status_rec.ap_clients_data) if status_rec else None,
+        "lldp_data": _safe_json_loads(status_rec.lldp_data) if status_rec else None,
+        "lldp_updated_at": status_rec.lldp_updated_at.replace(tzinfo=timezone.utc).isoformat() if status_rec and status_rec.lldp_updated_at else None,
         "status": status_rec.status if status_rec else "UNKNOWN",
         "latency_ms": status_rec.latency_ms if status_rec else 0,
         "packet_loss": status_rec.packet_loss if status_rec else 0,
@@ -542,10 +544,146 @@ async def refresh_device_snmp(device_id: int, session: AsyncSession = Depends(ge
     }
 
 
+@router.post("/api/devices/{device_id}/lldp/refresh")
+async def refresh_device_lldp(device_id: int, session: AsyncSession = Depends(get_db)):
+    """Fetch LLDP-MIB remote neighbors on demand and store the snapshot."""
+    from core.snmp_engine import LldpSnmpError, fetch_lldp_neighbors
+
+    device = await get_device(session, device_id)
+    if not device:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if device.snmp_version not in ("v2c", "v3"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"SNMP is not enabled for this device (version: {device.snmp_version or 'None'})",
+        )
+
+    t0 = time.monotonic()
+    try:
+        data = await fetch_lldp_neighbors(
+            device_ip=device.ip_address,
+            snmp_version=device.snmp_version,
+            community=device.snmp_community,
+            v3_user=device.snmp_v3_user,
+            v3_auth=device.snmp_v3_auth,
+            v3_priv=device.snmp_v3_priv,
+        )
+    except LldpSnmpError as e:
+        logger.warning(f"LLDP refresh failed for device {device_id} ({device.ip_address}): {e}")
+        raise HTTPException(status_code=502, detail=f"{e} — previous LLDP snapshot kept")
+    except Exception as e:
+        logger.warning(f"LLDP refresh error for device {device_id} ({device.ip_address}): {e}")
+        raise HTTPException(status_code=502, detail="LLDP refresh failed — previous LLDP snapshot kept")
+    elapsed = round(time.monotonic() - t0, 2)
+
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="LLDP refresh failed — previous LLDP snapshot kept")
+    supported = bool(data.get("supported"))
+    neighbors = data.get("neighbors")
+    if not supported or not isinstance(neighbors, list):
+        neighbors = []
+
+    status_result = await session.execute(
+        select(DeviceStatus).where(DeviceStatus.device_id == device_id)
+    )
+    status = status_result.scalar_one_or_none()
+    if status is None:
+        status = DeviceStatus(device_id=device_id, status="UNKNOWN", fail_count=0)
+        session.add(status)
+    status.lldp_data = json.dumps({"supported": supported, "neighbors": neighbors})
+    status.lldp_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    await session.commit()
+
+    return {
+        "message": "LLDP neighbors updated" if supported else "Device does not expose LLDP-MIB",
+        "elapsed_s": elapsed,
+        "device": _device_to_dict(device, status),
+    }
+
+
 # ── Import APs from WLC / on-demand AP client counts ──
 WLC_DEVICE_TYPE = "Wireless Controller (WLC)"
 AP_DEVICE_TYPE = "Access Point"
 MAX_WLC_AP_IMPORT = 500
+
+
+def _build_ap_device_lookup(devices):
+    """Index existing devices for matching against controller-reported APs.
+
+    Returns (by_ip, by_radio_mac, by_eth_mac) maps. When an IP or MAC is shared
+    by several devices (the schema allows it), an Access Point wins so linking
+    targets the AP the user already monitors.
+    """
+    from core.snmp_engine import normalize_mac_address
+
+    by_ip = {}
+    by_radio_mac = {}
+    by_eth_mac = {}
+    for device in devices:
+        prefer = device.device_type == AP_DEVICE_TYPE
+        if device.ip_address:
+            current = by_ip.get(device.ip_address)
+            if current is None or (prefer and current.device_type != AP_DEVICE_TYPE):
+                by_ip[device.ip_address] = device
+        radio_mac = normalize_mac_address(device.ap_mac) if device.ap_mac else None
+        if radio_mac:
+            current = by_radio_mac.get(radio_mac)
+            if current is None or (prefer and current.device_type != AP_DEVICE_TYPE):
+                by_radio_mac[radio_mac] = device
+        eth_mac = normalize_mac_address(device.ap_ethernet_mac) if device.ap_ethernet_mac else None
+        if eth_mac:
+            current = by_eth_mac.get(eth_mac)
+            if current is None or (prefer and current.device_type != AP_DEVICE_TYPE):
+                by_eth_mac[eth_mac] = device
+    return by_ip, by_radio_mac, by_eth_mac
+
+
+def _find_existing_device_for_ap(mac, ethernet_mac, ip_address, by_ip, by_radio_mac, by_eth_mac):
+    """Find the existing device for a controller AP: radio MAC, Ethernet MAC, then IP."""
+    if mac and mac in by_radio_mac:
+        return by_radio_mac[mac]
+    if ethernet_mac and ethernet_mac in by_eth_mac:
+        return by_eth_mac[ethernet_mac]
+    if ip_address and ip_address in by_ip:
+        return by_ip[ip_address]
+    return None
+
+
+def _existing_ap_link_state(device, mac, ethernet_mac, ip_address, wlc_id,
+                            by_ip, by_radio_mac, by_eth_mac):
+    """Return (linkable, block_reason) for an existing device matching an AP.
+
+    An existing Access Point can be linked to the controller (or refreshed when
+    it is already linked to the same controller) instead of being skipped; its
+    name, site, monitoring flags and SNMP settings are preserved. Anything else
+    (non-AP device, AP owned by another controller, conflicting MAC/IP) is
+    blocked so import never steals or overwrites an unrelated device.
+    """
+    from core.snmp_engine import normalize_mac_address
+
+    if device.device_type != AP_DEVICE_TYPE:
+        return False, "not_access_point"
+    if device.wlc_device_id is not None and device.wlc_device_id != wlc_id:
+        return False, "linked_to_other_wlc"
+    existing_radio = normalize_mac_address(device.ap_mac) if device.ap_mac else None
+    if existing_radio and existing_radio != mac:
+        return False, "mac_conflict"
+    existing_eth = normalize_mac_address(device.ap_ethernet_mac) if device.ap_ethernet_mac else None
+    if existing_eth and ethernet_mac and existing_eth != ethernet_mac:
+        return False, "mac_conflict"
+    # Either MAC may already be recorded on another device as its radio MAC
+    # or its Ethernet MAC — both are identities and must not be duplicated.
+    for candidate_mac in (mac, ethernet_mac):
+        if not candidate_mac:
+            continue
+        for owners in (by_radio_mac, by_eth_mac):
+            owner = owners.get(candidate_mac)
+            if owner is not None and owner.id != device.id:
+                return False, "mac_conflict"
+    ip_owner = by_ip.get(ip_address)
+    if ip_owner is not None and ip_owner.id != device.id:
+        return False, "ip_conflict"
+    return True, None
 
 
 class WlcSnmpRequest(BaseModel):
@@ -702,21 +840,33 @@ async def preview_wlc_access_points(req: WlcApPreviewRequest, session: AsyncSess
         logger.warning(f"WLC AP preview error for {req.wlc_ip}: {e}")
         raise HTTPException(status_code=502, detail="WLC AP preview failed — check IP, credentials and SNMP access")
 
-    result = await session.execute(select(Device.id, Device.ip_address, Device.ap_mac))
-    by_ip = {}
-    by_mac = {}
-    for dev_id, ip, mac in result.fetchall():
-        if ip:
-            by_ip[ip] = dev_id
-        norm_mac = normalize_mac_address(mac) if mac else None
-        if norm_mac:
-            by_mac[norm_mac] = dev_id
+    existing_devices = (await session.execute(select(Device))).scalars().all()
+    wlc_existing = next((d for d in existing_devices if d.ip_address == req.wlc_ip), None)
+    wlc_id = wlc_existing.id if wlc_existing else None
+    by_ip, by_radio_mac, by_eth_mac = _build_ap_device_lookup(existing_devices)
+
     for ap in aps:
-        existing_id = by_mac.get(ap["mac"])
-        if existing_id is None and ap.get("ip_address"):
-            existing_id = by_ip.get(ap["ip_address"])
-        ap["already_monitored"] = existing_id is not None
-        ap["existing_device_id"] = existing_id
+        mac = normalize_mac_address(ap.get("mac")) if ap.get("mac") else None
+        ethernet_mac = normalize_mac_address(ap.get("ethernet_mac")) if ap.get("ethernet_mac") else None
+        ip_address = ap.get("ip_address")
+        match = _find_existing_device_for_ap(
+            mac, ethernet_mac, ip_address, by_ip, by_radio_mac, by_eth_mac,
+        )
+        ap["already_monitored"] = match is not None
+        ap["existing_device_id"] = match.id if match else None
+        ap["existing_device_name"] = match.name if match else None
+        ap["existing_device_type"] = match.device_type if match else None
+        if match is None:
+            # A new access point: nothing existing to link, it will be created.
+            ap["linkable"] = False
+            ap["skip_reason"] = None
+        else:
+            linkable, reason = _existing_ap_link_state(
+                match, mac, ethernet_mac, ip_address, wlc_id,
+                by_ip, by_radio_mac, by_eth_mac,
+            )
+            ap["linkable"] = linkable
+            ap["skip_reason"] = reason
     return {"aps": aps}
 
 
@@ -758,12 +908,12 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
 
     existing_devices = (await session.execute(select(Device))).scalars().all()
     wlc = next((d for d in existing_devices if d.ip_address == req.wlc_ip), None)
-    existing_ips = {d.ip_address for d in existing_devices if d.ip_address}
-    existing_macs = set()
+    by_ip, by_radio_mac, by_eth_mac = _build_ap_device_lookup(existing_devices)
+    ip_counts = {}
     for d in existing_devices:
-        norm_mac = normalize_mac_address(d.ap_mac) if d.ap_mac else None
-        if norm_mac:
-            existing_macs.add(norm_mac)
+        if d.ip_address:
+            ip_counts[d.ip_address] = ip_counts.get(d.ip_address, 0) + 1
+    existing_ips = set(ip_counts)
 
     wlc_created = False
     if wlc is None:
@@ -800,16 +950,95 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
                     wlc.snmp_v3_priv = creds["v3_priv"]
         await session.flush()
     existing_ips.add(wlc.ip_address)
+    existing_macs = set(by_radio_mac) | set(by_eth_mac)
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     ap_interval = get_default_check_interval(AP_DEVICE_TYPE)
+    existing_status_by_id = {}
     added_count = 0
+    linked_count = 0
     for item, mac, ip in candidates:
-        if ip in existing_ips or mac in existing_macs:
-            skipped += 1
-            continue
         ethernet_mac = normalize_mac_address(item.ethernet_mac) if item.ethernet_mac else None
         ap_group = (item.ap_group or "").strip() or None
+        ap_uptime = (item.ap_uptime or "").strip() or None
+        model = (item.model or "").strip() or None
+        serial_number = (item.serial_number or "").strip() or None
+
+        # Resolve each candidate against the live maps so an earlier row that
+        # relocated (IP changed) or linked is reflected for later candidates.
+        match = _find_existing_device_for_ap(
+            mac, ethernet_mac, ip, by_ip, by_radio_mac, by_eth_mac,
+        )
+
+        if match is not None:
+            linkable, _reason = _existing_ap_link_state(
+                match, mac, ethernet_mac, ip, wlc.id,
+                by_ip, by_radio_mac, by_eth_mac,
+            )
+            if not linkable:
+                skipped += 1
+                continue
+
+            # Link (or refresh the link of) the existing AP. Name, site,
+            # location, rack, check interval, enabled flag and SNMP settings
+            # belong to the user and are preserved; only controller-reported
+            # linkage + snapshot fields are updated.
+            old_ip = match.ip_address
+            match.wlc_device_id = wlc.id
+            match.ap_mac = mac
+            if ethernet_mac:
+                match.ap_ethernet_mac = ethernet_mac
+            if ap_group is not None:
+                match.ap_group = ap_group
+            if model and not (match.model or "").strip():
+                match.model = model
+            if ip != old_ip:
+                # The controller-reported AP address is authoritative; the
+                # link check already confirmed no other device owns it.
+                # Other devices may still share the old address, so only
+                # release it when this was the last owner.
+                if old_ip:
+                    remaining = ip_counts.get(old_ip, 1) - 1
+                    if remaining <= 0:
+                        ip_counts.pop(old_ip, None)
+                        existing_ips.discard(old_ip)
+                    else:
+                        ip_counts[old_ip] = remaining
+                    if by_ip.get(old_ip) is match:
+                        del by_ip[old_ip]
+                match.ip_address = ip
+                by_ip[ip] = match
+                ip_counts[ip] = ip_counts.get(ip, 0) + 1
+                existing_ips.add(ip)
+
+            status = existing_status_by_id.get(match.id)
+            if status is None:
+                status = (await session.execute(
+                    select(DeviceStatus).where(DeviceStatus.device_id == match.id)
+                )).scalars().first()
+                if status is None:
+                    status = DeviceStatus(device_id=match.id, status="UNKNOWN", fail_count=0)
+                    session.add(status)
+                existing_status_by_id[match.id] = status
+            if item.client_count is not None:
+                status.client_count = item.client_count
+                status.client_count_updated_at = now
+            if ap_uptime:
+                status.ap_uptime = ap_uptime
+                status.client_count_updated_at = now
+            if serial_number and not (status.serial_number or "").strip():
+                status.serial_number = serial_number
+
+            by_radio_mac[mac] = match
+            if ethernet_mac:
+                by_eth_mac[ethernet_mac] = match
+            existing_macs.add(mac)
+            linked_count += 1
+            continue
+
+        if ip in existing_ips or mac in existing_macs or (ethernet_mac and ethernet_mac in existing_macs):
+            skipped += 1
+            continue
         ap = Device(
             name=(item.name or "").strip() or mac,
             ip_address=ip,
@@ -817,7 +1046,7 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
             location=location,
             rack=rack,
             device_type=AP_DEVICE_TYPE,
-            model=(item.model or "").strip() or None,
+            model=model,
             check_interval=ap_interval,
             enabled=True,
             snmp_version="None",
@@ -832,25 +1061,36 @@ async def import_wlc_access_points(req: WlcApImportRequest, session: AsyncSessio
         if item.client_count is not None:
             status.client_count = item.client_count
             status.client_count_updated_at = now
-        ap_uptime = (item.ap_uptime or "").strip() or None
         if ap_uptime:
             status.ap_uptime = ap_uptime
             status.client_count_updated_at = now
-        if item.serial_number and item.serial_number.strip():
-            status.serial_number = item.serial_number.strip()
+        if serial_number:
+            status.serial_number = serial_number
         session.add(status)
+        existing_status_by_id[ap.id] = status
         existing_ips.add(ip)
+        ip_counts[ip] = ip_counts.get(ip, 0) + 1
         existing_macs.add(mac)
+        if ethernet_mac:
+            existing_macs.add(ethernet_mac)
+        by_ip[ip] = ap
+        by_radio_mac[mac] = ap
+        if ethernet_mac:
+            by_eth_mac[ethernet_mac] = ap
         added_count += 1
 
     await session.commit()
     await device_cache.refresh_from_db()
 
+    message = f"{added_count} access point(s) imported"
+    if linked_count:
+        message += f", {linked_count} existing linked"
     return {
-        "message": f"{added_count} access point(s) imported",
+        "message": message,
         "wlc_device_id": wlc.id,
         "wlc_created": wlc_created,
         "added_count": added_count,
+        "linked_count": linked_count,
         "skipped_count": skipped,
     }
 

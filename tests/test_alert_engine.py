@@ -37,10 +37,13 @@ def test_register_overwrites_previous():
 # ── build_alert_message ──
 
 class FakeDevice:
-    def __init__(self, name="TestDev", ip_address="10.0.0.1"):
+    def __init__(self, name="TestDev", ip_address="10.0.0.1",
+                 device_type="Switch", remark="Core rack"):
         self.name = name
         self.ip_address = ip_address
         self.id = 1
+        self.device_type = device_type
+        self.remark = remark
 
 
 def test_message_initialized():
@@ -110,6 +113,32 @@ async def test_notify_state_change_with_callback():
     assert data["device_id"] == 1
     assert data["device_name"] == "TestDev"
     assert data["ip_address"] == "10.0.0.1"
+    # The wall display renders these on the outage row / event rail.
+    assert data["device_type"] == "Switch"
+    assert data["remark"] == "Core rack"
     assert data["status"] == "OFFLINE"
     assert "went OFFLINE" in data["message"]
     assert "timestamp" in data
+
+
+@pytest.mark.asyncio
+async def test_notify_state_change_tolerates_missing_optional_fields():
+    """Devices without device_type/remark still produce a valid payload."""
+    received = []
+
+    async def cb(event_type, data):
+        received.append((event_type, data))
+
+    class MinimalDevice:
+        id = 7
+        name = "Minimal"
+        ip_address = "10.0.0.7"
+
+    register_notify_callback(cb)
+    await notify_state_change("ONLINE", "OFFLINE", MinimalDevice())
+
+    assert len(received) == 1
+    data = received[0][1]
+    assert data["device_id"] == 7
+    assert data["device_type"] is None
+    assert data["remark"] is None

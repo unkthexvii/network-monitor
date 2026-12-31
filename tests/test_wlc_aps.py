@@ -214,11 +214,13 @@ def test_ap_ethernet_mac_and_cdp_oids_match_mibs():
 
 
 def test_client_table_oids_match_mibs():
-    # AIRESPACE-WIRELESS-MIB bsnMobileStationTable (2.1.1.4), entry .1
-    assert se.SNMP_OID_AIREOS_CLIENT_IP == "1.3.6.1.4.1.14179.2.1.1.4.1.2"
-    assert se.SNMP_OID_AIREOS_CLIENT_USERNAME == "1.3.6.1.4.1.14179.2.1.1.4.1.3"
-    assert se.SNMP_OID_AIREOS_CLIENT_AP_MAC == "1.3.6.1.4.1.14179.2.1.1.4.1.4"
-    assert se.SNMP_OID_AIREOS_CLIENT_SSID == "1.3.6.1.4.1.14179.2.1.1.4.1.7"
+    # AIRESPACE-WIRELESS-MIB: bsnMobileStationTable ::= { bsnMobileStation 1 }
+    # where bsnMobileStation is 1.3.6.1.4.1.14179.2.1.4 -> table 2.1.4.1,
+    # entry .1, columns .2 IP, .3 username, .4 AP radio MAC, .7 SSID.
+    assert se.SNMP_OID_AIREOS_CLIENT_IP == "1.3.6.1.4.1.14179.2.1.4.1.2"
+    assert se.SNMP_OID_AIREOS_CLIENT_USERNAME == "1.3.6.1.4.1.14179.2.1.4.1.3"
+    assert se.SNMP_OID_AIREOS_CLIENT_AP_MAC == "1.3.6.1.4.1.14179.2.1.4.1.4"
+    assert se.SNMP_OID_AIREOS_CLIENT_SSID == "1.3.6.1.4.1.14179.2.1.4.1.7"
     # CISCO-LWAPP-DOT11-CLIENT-MIB cldcClientTable (9.9.599.1.3.1), entry .1
     assert se.SNMP_OID_IOSXE_CLIENT_AP_MAC == "1.3.6.1.4.1.9.9.599.1.3.1.1.8"
     assert se.SNMP_OID_IOSXE_CLIENT_IP == "1.3.6.1.4.1.9.9.599.1.3.1.1.10"
@@ -928,3 +930,27 @@ async def test_fetch_wlc_ap_details_returns_none_for_missing_ap():
 
     assert details is None
     assert len(calls) == 9  # no client/CDP walk when the AP is not listed
+
+
+@pytest.mark.asyncio
+async def test_fetch_wlc_ap_details_includes_disassociated_ap():
+    # Import preview excludes down APs, but refreshing an already-linked AP
+    # that is currently disassociated (status 2) must still resolve its row.
+    responses = _aireos_responses() + [[]] + [[]]
+    bulk, calls = _bulk_sequence(responses)
+    with patch("core.snmp_engine.getCmd", side_effect=_sys_get_cmd("Cisco Controller")), \
+            patch("core.snmp_engine.bulkCmd", side_effect=bulk), \
+            patch("core.snmp_engine.get_snmp_engine", new=AsyncMock(return_value=MagicMock())):
+        details = await fetch_wlc_ap_details(
+            "10.0.0.10", "v2c", "00:00:00:00:00:03", community="public",
+        )
+
+    assert len(calls) == 11  # 9 AP columns + empty client/CDP primary walks
+    assert details is not None
+    assert details["mac"] == "00:00:00:00:00:03"
+    assert details["ethernet_mac"] == "00:11:22:33:44:03"
+    assert details["ap_group"] == "Group-Down"
+    assert details["ap_uptime"] is not None
+    assert details["clients_supported"] is True
+    assert details["clients"] == []
+    assert details["cdp_supported"] is True

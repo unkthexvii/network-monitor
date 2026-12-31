@@ -88,14 +88,20 @@ SNMP is fetched on demand: open the device's detail panel and click **Refresh** 
 1. Go to **Device Management** → **Import APs from WLC**
 2. Select a monitored wireless controller from the list (its saved SNMP settings are reused automatically), or choose **Other / new WLC** and enter its IP address and SNMP credentials (v2c community or v3 user/auth/priv)
 3. Click **Fetch Access Points** — the controller's associated APs are listed with their current client count, AP group, uptime and reported Ethernet/radio MAC addresses
-4. Tick the APs to import (already-monitored APs are disabled), optionally set a shared Site/Location/Rack
-5. Click **Import Selected APs**
+4. Tick the APs to import or link, optionally set a shared Site/Location/Rack. Already-monitored APs show a **Monitored — will link** badge and can be selected; APs without an IP address or existing devices that cannot be linked (not an Access Point, linked to another WLC, MAC/IP conflict) are disabled with a reason badge
+5. Click **Import / Link Selected APs**
 
-Supported controllers: Cisco AireOS (including 4400 series), Cisco Catalyst 9800 (IOS-XE), ArubaOS controllers, and Aruba Instant. The WLC is added (or updated) as a device with the entered SNMP settings (reused settings are kept as-is), and each imported AP is added as a ping-only **Access Point** (no SNMP credentials are copied to the APs). When a WLC is deleted, its imported APs stay monitored but become unlinked.
+Supported controllers: Cisco AireOS (including 4400 series), Cisco Catalyst 9800 (IOS-XE), ArubaOS controllers, and Aruba Instant. The WLC is added (or updated) as a device with the entered SNMP settings (reused settings are kept as-is), and each new AP is added as a ping-only **Access Point** (no SNMP credentials are copied to the APs). When a WLC is deleted, its imported APs stay monitored but become unlinked.
+
+An existing **Access Point** device already monitored at the same IP or MAC as a controller AP is linked to the controller instead of being duplicated. Linking preserves the user-owned settings (name, site, location, rack, remark, enabled state, check interval and SNMP settings) and existing non-blank model/serial, while updating the controller-reported radio/Ethernet MACs, AP group, status snapshot (client count, uptime) and IP address (the device is relocated if the controller reports a different IP). Non-Access-Point devices, APs already linked to another controller, and MAC/IP conflicts are skipped and reported by the preview.
 
 Each imported AP shows an **AP Details via WLC** block in its detail panel with the last known client count and fetch time, the AP group name (IOS-XE site tag) and uptime when reported by the controller, the associated clients (MAC, IP, username and SSID on Cisco WLCs), the controller lookup (radio) MAC, the AP's Ethernet MAC (when reported by the controller), the linked controller's name and IP, and the cached CDP neighbor (name, IP, port, platform, version) reported by the controller. Click **Refresh** there to query the linked controller on demand — nothing is polled in the background. If the controller does not report a value for that AP, it is shown as `—` (never a fake `0`). AP group, uptime, client list and CDP neighbors are fetched on a best-effort basis and vary by controller platform and firmware; client lists and CDP neighbors are fetched from Cisco WLCs only (Aruba controllers show that they are not reported).
 
-A wireless controller's detail panel lists its **Imported Access Points** (name, IP/MAC, status, last known client count, and AP group/uptime when reported). Click any row to open that AP's detail; a **Back to <controller>** button at the top of the panel returns to the WLC. The drill-down history clears when the panel is closed. Only APs imported from the controller are linked; already-monitored APs skipped during import stay unlinked.
+A wireless controller's detail panel lists its **Imported Access Points** (name, IP/MAC, status, last known client count, and AP group/uptime when reported). Click any row to open that AP's detail; a **Back to <controller>** button at the top of the panel returns to the WLC. The drill-down history clears when the panel is closed. Only APs imported from or linked to the controller are listed; existing devices that could not be linked are skipped during import.
+
+### 5. LLDP Neighbors (On Demand)
+
+For any device with SNMP v2c/v3 enabled, the detail panel includes an **LLDP Neighbors** section backed by the standard vendor-neutral `LLDP-MIB` (`1.0.8802.1.1.2`). Click **Refresh** to fetch the device's LLDP remote neighbor table on demand — neighbor name, local and remote port, management IP, chassis ID and system description. Opening the panel never queries the device, and devices whose LLDP agent is disabled or unsupported are reported as not exposing LLDP-MIB. A failed query keeps the previous snapshot.
 
 ---
 

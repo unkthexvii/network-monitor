@@ -117,6 +117,8 @@ class DeviceStatus(Base):
     ap_uptime = Column(String) # AP uptime formatted as Xd HH:MM:SS, last reported by the WLC
     ap_cdp_data = Column(String) # JSON: {"supported": bool, "neighbors": [...]}
     ap_clients_data = Column(String) # JSON: {"supported": bool, "clients": [...]}
+    lldp_data = Column(String) # JSON: {"supported": bool, "neighbors": [...]}
+    lldp_updated_at = Column(DateTime)
     ap_count = Column(Integer)
     serial_number = Column(String)
     snmp_custom_data = Column(String) # JSON payload

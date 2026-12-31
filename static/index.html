@@ -700,7 +700,7 @@
                 </div>
                 <div class="modal-body p-4" style="min-height: 250px;">
                     <div id="wlcImportStep1">
-                        <p class="text-secondary mb-3" style="font-size: 0.85rem;">Select a monitored wireless controller to reuse its saved SNMP settings, or choose another/new WLC and enter its details. Imported APs are monitored by ping; their associated clients, AP group, uptime, Ethernet MAC and CDP neighbor details can be fetched on demand from the controller.</p>
+                        <p class="text-secondary mb-3" style="font-size: 0.85rem;">Select a monitored wireless controller to reuse its saved SNMP settings, or choose another/new WLC and enter its details. Imported APs are monitored by ping; their associated clients, AP group, uptime, Ethernet MAC and CDP neighbor details can be fetched on demand from the controller. Existing Access Point devices at a matching MAC or IP are linked to the controller instead of being duplicated, keeping their name, site, location, remark and monitoring settings.</p>
                         <div class="row g-3 mb-3">
                             <div class="col-12">
                                 <label class="form-label text-secondary small mb-1" for="wlcImportDeviceSelect">Wireless Controller</label>
@@ -787,10 +787,10 @@
                             </table>
                         </div>
                         <div class="mt-4 d-flex justify-content-between align-items-center gap-2">
-                            <span class="text-secondary" id="wlcImportSelectionNote" style="font-size: 0.75rem;">Select access points to import.</span>
+                            <span class="text-secondary" id="wlcImportSelectionNote" style="font-size: 0.75rem;">Select access points to import or link.</span>
                             <div class="d-flex gap-2">
                                 <button class="btn btn-outline-secondary text-nowrap" data-bs-dismiss="modal">Cancel</button>
-                                <button class="btn btn-primary text-nowrap" id="btnWlcImportAps" disabled>Import Selected APs</button>
+                                <button class="btn btn-primary text-nowrap" id="btnWlcImportAps" disabled>Import / Link Selected APs</button>
                             </div>
                         </div>
                     </div>
@@ -851,6 +851,19 @@
                 <div class="bg-black p-3 rounded border" style="border-color: #222 !important;">
                     <div class="text-secondary fst-italic" id="snmpEmptyState" style="font-size: 0.8rem;">No SNMP data fetched yet. Click Refresh to query the device.</div>
                     <div id="snmpDataContent" style="display: none;"></div>
+                </div>
+            </div>
+
+            <div class="mb-4" id="lldpSection" style="display: none;">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="text-secondary mb-0" style="font-size: 0.8rem; letter-spacing: 1px;">LLDP NEIGHBORS</h6>
+                    <button type="button" id="btnRefreshLldp" class="btn btn-outline-secondary btn-sm py-1 px-2" style="font-size: 0.72rem;" title="Fetch LLDP neighbors from the device using the standard LLDP-MIB (on demand)">
+                        <i class="bi bi-arrow-clockwise"></i> Refresh
+                    </button>
+                </div>
+                <div class="text-secondary mb-2" id="detailLldpUpdated" style="font-size: 0.7rem;"></div>
+                <div class="bg-black p-3 rounded border" style="border-color: #222 !important;">
+                    <div id="lldpNeighborsList" class="text-secondary" style="font-size: 0.78rem; line-height: 1.5;"></div>
                 </div>
             </div>
 

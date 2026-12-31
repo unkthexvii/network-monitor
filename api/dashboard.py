@@ -71,6 +71,7 @@ async def get_recent_events(
         for alert, dev_name, dev_ip, dev_remark in result:
             events.append({
                 "id": alert.id,
+                "device_id": alert.device_id,
                 "device_name": dev_name,
                 "ip_address": dev_ip,
                 "remark": dev_remark,

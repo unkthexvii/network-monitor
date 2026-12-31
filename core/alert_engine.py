@@ -30,6 +30,8 @@ async def notify_state_change(old_status: str, new_status: str, dev) -> None:
         "device_id": dev.id,
         "device_name": dev.name,
         "ip_address": dev.ip_address,
+        "device_type": getattr(dev, "device_type", None),
+        "remark": getattr(dev, "remark", None),
         "status": event_type,
         "message": message,
         "timestamp": datetime.now(timezone.utc).isoformat()

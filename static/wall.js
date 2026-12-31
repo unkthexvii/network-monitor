@@ -276,45 +276,77 @@ document.addEventListener("DOMContentLoaded", () => {
     scheduleRender();
   }
 
-  // Init Devices
-  fetch("/api/devices", {credentials: 'include'})
-    .then((r) => r.json())
-    .then((data) => {
-      data.forEach((d) => {
-        if (d.status === "OFFLINE") {
-            // Keep the actual offline_since from the backend
-        }
-        devicesMap.set(d.id, d);
-      });
-      renderState();
-      updateStats();
-    })
-    .catch((e) => console.error("Init fetch error", e));
+  // Replace the locally held device map with a full server snapshot so
+  // deleted devices disappear and edits (name, remark, enabled, ...) are
+  // picked up, not just live status changes.
+  function replaceDevices(data) {
+    if (!Array.isArray(data)) throw new Error("Invalid devices payload");
+    const next = new Map();
+    data.forEach((d) => {
+      if (d && d.id !== undefined && d.id !== null) next.set(d.id, d);
+    });
+    devicesMap = next;
+  }
 
-  // Init Alerts Feed
-  fetch("/api/dashboard/events?limit=50", {credentials: 'include'})
-    .then((r) => r.json())
-    .then((data) => {
-      if (data && data.items && data.items.length > 0) {
-        eventList = data.items.map(e => ({
-          device_id: e.device_id,
-          device_name: e.device_name,
-          ip_address: e.ip_address,
-          status: e.alert_type,
-          message: e.message || e.alert_type,
-          timestamp: e.timestamp,
-          remark: e.remark
-        }));
-        railCount.textContent = eventList.length;
-        renderEvents();
-      } else {
+  function replaceEvents(items) {
+    const now = Date.now();
+    eventList = (Array.isArray(items) ? items : []).map(e => ({
+      device_id: e.device_id,
+      device_name: e.device_name,
+      ip_address: e.ip_address,
+      status: e.alert_type || e.status || "",
+      message: e.message || e.alert_type || e.status || "",
+      timestamp: e.timestamp,
+      remark: e.remark
+    })).filter(e => (now - new Date(e.timestamp).getTime()) <= 24 * 60 * 60 * 1000)
+      .slice(0, 50);
+    railCount.textContent = eventList.length;
+    if (eventList.length > 0) {
+      renderEvents();
+    } else {
+      railFeed.innerHTML = '<div class="placeholder small" style="margin: 40px;">No recent events</div>';
+    }
+  }
+
+  function loadDevices() {
+    return fetch("/api/devices", {credentials: 'include'})
+      .then((r) => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then((data) => {
+        replaceDevices(data);
+        renderState();
+        updateStats();
+      });
+  }
+
+  function loadEvents() {
+    return fetch("/api/dashboard/events?limit=50", {credentials: 'include'})
+      .then((r) => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then((data) => {
+        replaceEvents(data && data.items);
+      });
+  }
+
+  // Fetch a consistent device + events snapshot. Used on initial load, on
+  // SSE reconnect (so changes missed while disconnected are reconciled) and
+  // by the polling fallback.
+  function refreshFromServer() {
+    loadDevices().catch((e) => console.error("Devices fetch error", e));
+    loadEvents().catch((e) => {
+      console.error("Alerts fetch error", e);
+      if (!eventList.length) {
         railFeed.innerHTML = '<div class="placeholder small" style="margin: 40px;">No recent events</div>';
       }
-    })
-    .catch((e) => {
-        console.error("Alerts fetch error", e);
-        document.getElementById('railFeed').innerHTML = '<div class="placeholder small" style="margin: 40px;">No recent events</div>';
     });
+  }
+
+  // Init Devices + Alerts Feed
+  refreshFromServer();
 
   var sseConnected = false;
   var pollStartTimer = null;
@@ -329,14 +361,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (pollStartTimer) { clearTimeout(pollStartTimer); pollStartTimer = null; }
       reconnectOverlay.classList.add('hidden');
       if (!initialSseConnect) {
-        fetch('/api/devices', {credentials: 'include'})
-          .then(function(r) { return r.json(); })
-          .then(function(data) {
-            data.forEach(function(d) { devicesMap.set(d.id, d); });
-            renderState();
-            updateStats();
-          })
-          .catch(function() {});
+        // Reconcile everything missed while disconnected: full device list
+        // (including deletions/edits) and the events rail.
+        refreshFromServer();
       }
       initialSseConnect = false;
       // SSE is connected — stop the polling fallback
@@ -367,38 +394,23 @@ document.addEventListener("DOMContentLoaded", () => {
   var _pollTimer = null;
   function startPolling() {
     if (_pollTimer) return;
-    _pollTimer = setInterval(function() {
-      fetch('/api/devices', {credentials: 'include'})
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-          data.forEach(function(d) { devicesMap.set(d.id, d); });
-          renderState();
-          updateStats();
-        }).catch(function() {});
-
-      fetch('/api/dashboard/events?limit=50', {credentials: 'include'})
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-          if (data && data.items && data.items.length > 0) {
-            eventList = data.items.map(function(e) { return {
-              device_id: e.device_id,
-              device_name: e.device_name,
-              ip_address: e.ip_address,
-              status: e.alert_type,
-              message: e.message || e.alert_type,
-              timestamp: e.timestamp,
-              remark: e.remark
-            };});
-            railCount.textContent = eventList.length;
-            renderEvents();
-          }
-        }).catch(function() {});
-    }, 30000);
+    // Refresh immediately: a reconnect may have been down for a while and
+    // waiting a full interval would leave stale data on screen.
+    refreshFromServer();
+    _pollTimer = setInterval(refreshFromServer, 30000);
   }
 
   function stopPolling() {
     if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
   }
+
+  // While SSE is connected no status_change event fires for device adds,
+  // edits or deletions. Reconcile the device list periodically so a deleted
+  // device does not linger on the wall; the polling fallback already does
+  // this every 30s when SSE is down.
+  setInterval(function() {
+    if (!_pollTimer) loadDevices().catch(function() {});
+  }, 60000);
 
   // Start polling as a fallback — only if SSE has not connected after 5 seconds
   pollStartTimer = setTimeout(function() {
