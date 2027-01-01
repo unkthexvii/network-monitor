@@ -107,10 +107,7 @@ For any device with SNMP v2c/v3 enabled, the detail panel includes an **LLDP Nei
 
 ## Searching
 
-There are two ways to find things:
-
-- **Device Management search** filters the device table as you type. It matches device name, IP address, AP radio/Ethernet MAC (`ap_mac` / `ap_ethernet_mac`), serial number, model, vendor, site, location, rack, remark and SNMP `sysName`/`sysLocation`. MAC searches ignore separators and case, so `aabb.ccdd.eeff`, `AA-BB-CC-DD-EE-FF`, `aabbccddeeff` and `AA:BB:CC:DD:EE:FF` all find the same device.
-- **Search page** (`/search`, magnifier icon in the sidebar) searches everything stored in one query: devices (same fields as above), AP client lists fetched from a WLC (client MAC, IP, username, SSID) and LLDP/CDP neighbors. Results are grouped by category and clicking any result opens that device's detail panel. Search reads only saved snapshots — it never sends SNMP queries. Client and neighbor results require that the corresponding Refresh was run at least once on the relevant AP/device.
+**Device Management search** filters the device table as you type. It matches device name, IP address, AP radio/Ethernet MAC (`ap_mac` / `ap_ethernet_mac`), serial number, model, vendor, site, location, rack, remark and SNMP `sysName`/`sysLocation`. MAC searches ignore separators and case, so `aabb.ccdd.eeff`, `AA-BB-CC-DD-EE-FF`, `aabbccddeeff` and `AA:BB:CC:DD:EE:FF` all find the same device.
 
 ---
 
@@ -120,7 +117,6 @@ There are two ways to find things:
 |------|-----|-------------|
 | **Dashboard** | `/dashboard` | Summary stats, recent events, offline devices |
 | **Wall Display** | `/wall` | **Full-screen NOC wall** — hero counter, outage list, scrolling event feed, auto-scroll |
-| **Search** | `/search` | Global lookup by MAC, IP, device name, serial, SSID or neighbor |
 | **Devices** | `/devices` | Device management, add/edit/delete, LAN discovery, import APs from WLC; search by name/IP/MAC/serial/model |
 | **Alerts** | `/alerts` | Alert history with filtering and search |
 | **Topology** | `/topology` | Interactive network topology map |

@@ -86,7 +86,7 @@
     // =========================================================
     // Router
     // =========================================================
-    const PAGES = ['dashboard', 'search', 'topology', 'devices', 'alerts', 'reports'];
+    const PAGES = ['dashboard', 'topology', 'devices', 'alerts', 'reports'];
     let currentPage = null;
 
     function navigateTo(page, opts) {
@@ -114,7 +114,6 @@
         // Update document title
         const titles = {
             dashboard: 'Dashboard',
-            search: 'Search',
             topology: 'Network Topology',
             devices: 'Device Management',
             alerts: 'Alert History',
@@ -1090,168 +1089,6 @@
             if (countSpan) countSpan.innerText = `Showing 0 devices`;
             if (devList) devList.innerHTML = '<tr><td colspan="6" class="text-center text-secondary py-4" style="border-color: #222;">No devices found.</td></tr>';
         });
-    };
-
-    // --- GLOBAL SEARCH (devices, AP clients, LLDP/CDP neighbors) ---
-    let _globalSearchSeq = 0;
-
-    window.openDeviceById = function(deviceId, pushCurrent) {
-        if (deviceId === null || deviceId === undefined || deviceId === '') return;
-        fetch(`/api/devices/${encodeURIComponent(deviceId)}`, { credentials: 'include' })
-            .then(r => {
-                if (!r.ok) throw new Error('HTTP ' + r.status);
-                return r.json();
-            })
-            .then(dev => {
-                if (dev && dev.id) showDeviceDetails(dev, pushCurrent !== false);
-            })
-            .catch(() => showErrorToast('Could not load device details'));
-    };
-
-    function _searchDeviceAttrs(deviceId) {
-        return `data-action="search-open-device" data-device-id="${escapeHtml(String(deviceId))}"`;
-    }
-
-    function _searchStatusColor(status) {
-        if (status === 'ONLINE') return 'success';
-        if (status === 'OFFLINE') return 'danger';
-        if (status === 'PAUSED') return 'warning';
-        return 'secondary';
-    }
-
-    function _searchDeviceLabel(name, ip, id) {
-        const label = name || ip || ('#' + id);
-        return (name && ip) ? `${label} (${ip})` : String(label);
-    }
-
-    function _searchSection(title, total, shown, itemsHtml) {
-        if (!total) return '';
-        const note = total > shown ? ` <span class="text-warning-emphasis">(showing first ${shown})</span>` : '';
-        return `<div class="mb-4">
-            <div class="d-flex align-items-center gap-2 mb-1">
-                <span class="text-secondary" style="font-size: 0.72rem; letter-spacing: 1px; text-transform: uppercase;">${escapeHtml(title)}</span>
-                <span class="badge bg-transparent border border-secondary text-secondary" style="font-weight: 500; font-size: 0.68rem;">${escapeHtml(String(total))}</span>${note}
-            </div>
-            <div class="bg-black rounded border" style="border-color: #1f1f1f !important; overflow: hidden;">${itemsHtml}</div>
-        </div>`;
-    }
-
-    function renderGlobalSearchResults(data, query) {
-        const resultsEl = document.getElementById('globalSearchResults');
-        const summaryEl = document.getElementById('globalSearchSummary');
-        if (!resultsEl) return;
-        const devices = Array.isArray(data && data.devices) ? data.devices : [];
-        const clients = Array.isArray(data && data.clients) ? data.clients : [];
-        const neighbors = Array.isArray(data && data.neighbors) ? data.neighbors : [];
-        const totals = (data && data.totals && typeof data.totals === 'object') ? data.totals : {};
-        const totalOf = (key, arr) => (typeof totals[key] === 'number') ? totals[key] : arr.length;
-        const totalDevices = totalOf('devices', devices);
-        const totalClients = totalOf('clients', clients);
-        const totalNeighbors = totalOf('neighbors', neighbors);
-        const totalCount = totalDevices + totalClients + totalNeighbors;
-
-        if (summaryEl) {
-            summaryEl.innerText = totalCount
-                ? `${totalCount} result${totalCount === 1 ? '' : 's'} for "${query}" \u2014 click a result to open its device`
-                : '';
-        }
-        if (!totalCount) {
-            resultsEl.innerHTML = `<div class="text-secondary fst-italic py-3">No device, AP client or neighbor matches "${escapeHtml(query)}".</div>`;
-            return;
-        }
-
-        const deviceItems = devices.map(dev => {
-            const status = !dev.enabled ? 'PAUSED' : (dev.status || 'UNKNOWN');
-            const macs = [dev.ap_ethernet_mac, dev.ap_mac].filter(snmpHasValue).join(' / ');
-            const sub = [dev.ip_address, macs].filter(snmpHasValue).join(' \u00b7 ');
-            const meta = [];
-            if (snmpHasValue(dev.model)) meta.push(dev.model);
-            if (snmpHasValue(dev.serial_number)) meta.push('S/N ' + dev.serial_number);
-            if (snmpHasValue(dev.sys_name) && dev.sys_name !== dev.name) meta.push('sysName ' + dev.sys_name);
-            if (snmpHasValue(dev.site)) meta.push('Site ' + dev.site);
-            return `<div class="py-2 px-2" ${_searchDeviceAttrs(dev.id)} title="Open device details" style="cursor: pointer; border-bottom: 1px solid #1f1f1f;">
-                <div class="d-flex justify-content-between align-items-center gap-2">
-                    <div class="text-truncate"><span class="text-white fw-semibold">${escapeHtml(_searchDeviceLabel(dev.name, dev.ip_address, dev.id))}</span> <span class="text-secondary" style="font-size: 0.72rem;">${escapeHtml(dev.device_type || '')}</span></div>
-                    <span class="text-${_searchStatusColor(status)} fw-bold text-nowrap" style="font-size: 0.7rem;">${escapeHtml(status)}</span>
-                </div>
-                ${sub ? `<div class="text-secondary" style="font-family: monospace; font-size: 0.72rem;">${escapeHtml(sub)}</div>` : ''}
-                ${meta.length ? `<div class="text-secondary" style="font-size: 0.7rem;">${escapeHtml(meta.join(' \u00b7 '))}</div>` : ''}
-            </div>`;
-        }).join('');
-
-        const clientItems = clients.map(c => {
-            const meta = [];
-            if (snmpHasValue(c.ssid)) meta.push('SSID ' + c.ssid);
-            if (snmpHasValue(c.username)) meta.push('User ' + c.username);
-            meta.push('AP ' + _searchDeviceLabel(c.device_name, c.device_ip, c.device_id));
-            const ctrlBtn = (c.wlc_device_id && c.wlc_device_id !== c.device_id)
-                ? ` <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-1 ms-1" style="font-size: 0.64rem;" ${_searchDeviceAttrs(c.wlc_device_id)} title="Open the linked wireless controller">Controller</button>`
-                : '';
-            return `<div class="py-2 px-2" ${_searchDeviceAttrs(c.device_id)} title="Open AP details" style="cursor: pointer; border-bottom: 1px solid #1f1f1f;">
-                <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
-                    <span class="text-white" style="font-family: monospace;">${escapeHtml(c.mac || '\u2014')}</span>
-                    <span class="text-secondary text-nowrap" style="font-family: monospace; font-size: 0.72rem;">${escapeHtml(snmpHasValue(c.ip_address) ? c.ip_address : '')}</span>
-                </div>
-                <div class="text-secondary" style="font-size: 0.72rem; word-break: break-word;">${escapeHtml(meta.join(' \u00b7 '))}${ctrlBtn}</div>
-            </div>`;
-        }).join('');
-
-        const neighborItems = neighbors.map(n => {
-            const proto = n.protocol || 'LLDP';
-            const protoClass = proto === 'CDP' ? 'text-info' : 'text-warning';
-            const parts = [];
-            if (snmpHasValue(n.local_port)) parts.push('local ' + n.local_port);
-            if (snmpHasValue(n.port)) parts.push('remote ' + n.port);
-            if (snmpHasValue(n.chassis_id)) parts.push('chassis ' + n.chassis_id);
-            if (snmpHasValue(n.description)) parts.push(n.description);
-            const seen = _searchDeviceLabel(n.device_name, n.device_ip, n.device_id);
-            return `<div class="py-2 px-2" ${_searchDeviceAttrs(n.device_id)} title="Open device details" style="cursor: pointer; border-bottom: 1px solid #1f1f1f;">
-                <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
-                    <span><span class="${protoClass} fw-bold" style="font-size: 0.68rem;">${escapeHtml(proto)}</span> <span class="text-white fw-semibold">${escapeHtml(n.name || n.ip_address || 'Neighbor')}</span></span>
-                    <span class="text-secondary text-nowrap" style="font-family: monospace; font-size: 0.72rem;">${escapeHtml(snmpHasValue(n.ip_address) ? n.ip_address : '')}</span>
-                </div>
-                ${parts.length ? `<div class="text-secondary" style="font-size: 0.72rem; word-break: break-word;">${escapeHtml(parts.join(' \u00b7 '))}</div>` : ''}
-                <div class="text-secondary" style="font-size: 0.7rem;">Seen by ${escapeHtml(seen)}</div>
-            </div>`;
-        }).join('');
-
-        resultsEl.innerHTML =
-            _searchSection('Devices', totalDevices, devices.length, deviceItems) +
-            _searchSection('AP Clients', totalClients, clients.length, clientItems) +
-            _searchSection('Neighbors (LLDP / CDP)', totalNeighbors, neighbors.length, neighborItems);
-    }
-
-    function runGlobalSearch() {
-        const input = document.getElementById('globalSearchInput');
-        const resultsEl = document.getElementById('globalSearchResults');
-        const summaryEl = document.getElementById('globalSearchSummary');
-        if (!input || !resultsEl) return;
-        const query = input.value.trim();
-        const seq = ++_globalSearchSeq;
-        if (!query) {
-            if (summaryEl) summaryEl.innerText = '';
-            resultsEl.innerHTML = '<div class="text-secondary fst-italic py-3">Type a MAC address, IP address, device name, serial number, SSID or neighbor to search.</div>';
-            return;
-        }
-        if (summaryEl) summaryEl.innerText = 'Searching...';
-        fetch(`/api/search?q=${encodeURIComponent(query)}&limit=50`, { credentials: 'include' })
-            .then(r => {
-                if (!r.ok) throw new Error('HTTP ' + r.status);
-                return r.json();
-            })
-            .then(data => {
-                if (seq !== _globalSearchSeq) return;
-                renderGlobalSearchResults(data, query);
-            })
-            .catch(() => {
-                if (seq !== _globalSearchSeq) return;
-                if (summaryEl) summaryEl.innerText = '';
-                resultsEl.innerHTML = '<div class="text-danger fst-italic py-3">Search failed. Please try again.</div>';
-            });
-    }
-
-    pageUpdaters.search = function() {
-        runGlobalSearch();
     };
 
     // --- ALERTS ---
@@ -2554,9 +2391,6 @@
                         target.getAttribute('data-detail-push') === '1'
                     );
                     break;
-                case 'search-open-device':
-                    window.openDeviceById(target.getAttribute('data-device-id'), true);
-                    break;
                 case 'detail-back':
                     detailGoBack();
                     break;
@@ -2723,20 +2557,6 @@
                 window.paginationState.devices = 1;
                 pageUpdaters.devices();
             }));
-        }
-
-        // Global search page: live search as you type (local DB only, no device queries)
-        const gSearch = document.getElementById('globalSearchInput');
-        if (gSearch) {
-            gSearch.addEventListener('input', debounce(() => {
-                runGlobalSearch();
-            }, 300));
-            gSearch.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    runGlobalSearch();
-                }
-            });
         }
 
         // Alerts search combo (device selector)

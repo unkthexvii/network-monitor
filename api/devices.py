@@ -1267,18 +1267,3 @@ async def refresh_device_clients(device_id: int, session: AsyncSession = Depends
         "elapsed_s": elapsed,
         "device": _device_to_dict(device, status),
     }
-
-
-@router.get("/api/devices/{device_id}")
-async def read_device(device_id: int, session: AsyncSession = Depends(get_db)):
-    """Return one device with its live status (used by global search results)."""
-    result = await session.execute(
-        select(Device, DeviceStatus)
-        .outerjoin(DeviceStatus, Device.id == DeviceStatus.device_id)
-        .where(Device.id == device_id)
-    )
-    row = result.first()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Device not found")
-    device, status_rec = row
-    return _device_to_dict(device, status_rec)

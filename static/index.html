@@ -46,7 +46,6 @@
             <div id="fallback-logo" class="logo" style="display: none;">IN</div>
         </div>
         <a href="javascript:void(0)" data-nav="dashboard" class="nav-icon active" id="nav-dashboard" title="Dashboard"><i class="bi bi-grid-1x2"></i></a>
-        <a href="javascript:void(0)" data-nav="search" class="nav-icon" id="nav-search" title="Search (MAC / IP / device / client)"><i class="bi bi-search"></i></a>
         <a href="javascript:void(0)" data-nav="topology" class="nav-icon" id="nav-topology" title="Topology"><i class="bi bi-share"></i></a>
         <a href="javascript:void(0)" data-nav="devices" class="nav-icon" id="nav-devices" title="Devices"><i class="bi bi-hdd-network"></i></a>
         <a href="javascript:void(0)" data-nav="alerts" class="nav-icon" id="nav-alerts" title="Alerts"><i class="bi bi-bell"></i></a>
@@ -241,35 +240,6 @@
                             </div>
                         </div>
                     </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- ===== PAGE: SEARCH ===== -->
-        <section id="page-search" class="page-section d-none">
-            <div class="content">
-                <div class="row align-items-center mb-4">
-                    <div class="col-12 col-lg-auto mb-3 mb-lg-0">
-                        <h1 class="page-title mb-0">Search</h1>
-                    </div>
-                </div>
-                <div class="widget-card d-flex flex-column w-100">
-                    <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
-                        <div class="input-group input-group-sm" style="width: 460px; max-width: 100%;">
-                            <span class="input-group-text bg-transparent text-secondary border-secondary" style="border-color: #333 !important;"><i class="bi bi-search"></i></span>
-                            <input type="text" class="form-control bg-transparent text-white border-secondary shadow-none" id="globalSearchInput" placeholder="MAC, IP, device name, serial, SSID, neighbor..." style="border-color: #333 !important;" autocomplete="off">
-                            <button class="btn btn-outline-secondary" style="border-color: #333 !important; color: #888;" type="button" data-clear-search="globalSearchInput" title="Clear Search">
-                                <i class="bi bi-x"></i>
-                            </button>
-                        </div>
-                    </div>
-                    <div class="text-secondary mb-3" style="font-size: 0.75rem;">
-                        Searches device records, stored AP client lists (fetched with Refresh in a device's detail panel) and LLDP/CDP neighbors.
-                        MAC addresses match with or without separators (e.g. <span style="font-family: monospace;">aabb.ccdd.eeff</span>, <span style="font-family: monospace;">AA-BB-CC-DD-EE-FF</span> or <span style="font-family: monospace;">aabbccddeeff</span>).
-                        Search is read-only and never queries devices.
-                    </div>
-                    <div id="globalSearchSummary" class="text-secondary mb-2" style="font-size: 0.8rem;"></div>
-                    <div id="globalSearchResults" class="text-secondary" style="font-size: 0.82rem;"></div>
                 </div>
             </div>
         </section>
