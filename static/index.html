@@ -257,14 +257,14 @@
                     <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
                         <div class="input-group input-group-sm" style="width: 460px; max-width: 100%;">
                             <span class="input-group-text bg-transparent text-secondary border-secondary" style="border-color: #333 !important;"><i class="bi bi-search"></i></span>
-                            <input type="text" class="form-control bg-transparent text-white border-secondary shadow-none" id="globalSearchInput" placeholder="MAC, IP, device name, serial, SSID, switch port, neighbor..." style="border-color: #333 !important;" autocomplete="off">
+                            <input type="text" class="form-control bg-transparent text-white border-secondary shadow-none" id="globalSearchInput" placeholder="MAC, IP, device name, serial, SSID, neighbor..." style="border-color: #333 !important;" autocomplete="off">
                             <button class="btn btn-outline-secondary" style="border-color: #333 !important; color: #888;" type="button" data-clear-search="globalSearchInput" title="Clear Search">
                                 <i class="bi bi-x"></i>
                             </button>
                         </div>
                     </div>
                     <div class="text-secondary mb-3" style="font-size: 0.75rem;">
-                        Searches device records, stored AP client lists, switch port MAC tables (fetched with Refresh in a device's detail panel) and LLDP/CDP neighbors.
+                        Searches device records, stored AP client lists (fetched with Refresh in a device's detail panel) and LLDP/CDP neighbors.
                         MAC addresses match with or without separators (e.g. <span style="font-family: monospace;">aabb.ccdd.eeff</span>, <span style="font-family: monospace;">AA-BB-CC-DD-EE-FF</span> or <span style="font-family: monospace;">aabbccddeeff</span>).
                         Search is read-only and never queries devices.
                     </div>
@@ -894,19 +894,6 @@
                 <div class="text-secondary mb-2" id="detailLldpUpdated" style="font-size: 0.7rem;"></div>
                 <div class="bg-black p-3 rounded border" style="border-color: #222 !important;">
                     <div id="lldpNeighborsList" class="text-secondary" style="font-size: 0.78rem; line-height: 1.5;"></div>
-                </div>
-            </div>
-
-            <div class="mb-4" id="switchPortsSection" style="display: none;">
-                <div class="d-flex justify-content-between align-items-center mb-2">
-                    <h6 class="text-secondary mb-0" style="font-size: 0.8rem; letter-spacing: 1px;">SWITCH PORTS</h6>
-                    <button type="button" id="btnRefreshSwitchPorts" class="btn btn-outline-secondary btn-sm py-1 px-2" style="font-size: 0.72rem;" title="Fetch the MAC address table (bridge FDB) and ARP cache from the switch on demand">
-                        <i class="bi bi-arrow-clockwise"></i> Refresh
-                    </button>
-                </div>
-                <div class="text-secondary mb-2" id="detailSwitchPortsUpdated" style="font-size: 0.7rem;"></div>
-                <div class="bg-black p-3 rounded border" style="border-color: #222 !important;">
-                    <div id="switchPortsList" class="text-secondary" style="font-size: 0.78rem; line-height: 1.5;"></div>
                 </div>
             </div>
 

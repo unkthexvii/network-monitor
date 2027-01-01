@@ -122,8 +122,6 @@ async def test_device_aps_public_in_readonly_and_unauthenticated(method, readonl
         "/api/devices/abc/aps",
         "/api/devices/1/apsx",
         "/api/search/extra",
-        "/api/devices/1/switch-ports/refresh",
-        "/api/devices/switch-ports/refresh",
     ],
 )
 async def test_non_stats_device_paths_blocked_in_readonly(path):
@@ -205,7 +203,6 @@ async def test_snmp_refresh_post_allowed_when_authenticated_and_unlocked():
         "/api/devices/wlc/aps",
         "/api/devices/wlc/import",
         "/api/devices/9/clients/refresh",
-        "/api/devices/9/switch-ports/refresh",
         "/api/devices/9/lldp/refresh",
     ],
 )
@@ -243,6 +240,5 @@ def test_public_get_path_helper():
     assert main._is_public_get_path("/api/devices/paginated") is True
     assert main._is_public_get_path("/api/search") is True
     assert main._is_public_get_path("/api/devices/42") is True
-    assert main._is_public_get_path("/api/devices/42/switch-ports/refresh") is False
     assert main._is_public_get_path("/api/devices/42/extra") is False
     assert main._is_public_get_path("/api/search/extra") is False

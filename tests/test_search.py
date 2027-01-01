@@ -170,8 +170,7 @@ async def test_read_device_endpoint_returns_device_and_404(tmp_path):
             data = await read_device(dev_id, session=session)
             assert data["id"] == dev_id
             assert data["name"] == "SW1"
-            assert data["switch_ports_data"] is None
-            assert data["switch_ports_updated_at"] is None
+            assert data["status"] == "ONLINE"
 
             with pytest.raises(HTTPException) as exc_info:
                 await read_device(999999, session=session)
@@ -217,30 +216,6 @@ async def _seed_global_search(session):
         wlc_device_id=wlc_id, ap_mac="AA:AA:AA:AA:AA:AA",
     )
 
-    switch_data = {
-        "supported": True, "source": "qbridge", "total_macs": 2,
-        "truncated": False,
-        "ports": [
-            {
-                "if_index": 101, "name": "Gi1/0/5", "description": "desk port",
-                "oper_status": "up", "mac_count": 2, "macs_truncated": False,
-                "macs": [
-                    {"mac": "AA:BB:CC:DD:EE:99", "ip_address": "10.0.5.9"},
-                    {"mac": "AA:BB:CC:DD:EE:98", "ip_address": None},
-                ],
-            },
-            {
-                "if_index": 102, "name": "Gi1/0/6", "description": None,
-                "oper_status": "down", "mac_count": 0, "macs_truncated": False,
-                "macs": [],
-            },
-        ],
-    }
-    sw_id = await _add_device(
-        session, "SW-Core", "10.0.2.1", "Switch",
-        status={"status": "ONLINE", "switch_ports_data": json.dumps(switch_data)},
-    )
-
     lldp_data = {
         "supported": True,
         "neighbors": [{
@@ -266,23 +241,19 @@ async def _seed_global_search(session):
             "ap_clients_data": json.dumps({
                 "supported": False, "clients": [{"mac": "DE:AD:BE:EF:00:01", "username": "ghost"}],
             }),
-            "switch_ports_data": json.dumps({
-                "supported": False,
-                "ports": [{"name": "GhostPort", "macs": [{"mac": "DE:AD:BE:EF:00:02"}]}],
-            }),
             "ap_cdp_data": "not-json",
         },
     )
-    return {"wlc_id": wlc_id, "ap_id": ap_id, "sw_id": sw_id, "rtr_id": rtr_id}
+    return {"wlc_id": wlc_id, "ap_id": ap_id, "rtr_id": rtr_id}
 
 
 @pytest.mark.asyncio
-async def test_global_search_matches_clients_ports_and_neighbors(tmp_path):
+async def test_global_search_matches_clients_and_neighbors(tmp_path):
     engine, session_factory = await _make_db(tmp_path)
     try:
         async with session_factory() as session:
             ids = await _seed_global_search(session)
-            ap_id, wlc_id, sw_id, rtr_id = ids["ap_id"], ids["wlc_id"], ids["sw_id"], ids["rtr_id"]
+            ap_id, wlc_id, rtr_id = ids["ap_id"], ids["wlc_id"], ids["rtr_id"]
 
             # AP clients: username, SSID, IP and MAC with any separator style.
             for query in ("jdoe", "10.5.5.5", "11:22:33:44:55:66",
@@ -299,43 +270,12 @@ async def test_global_search_matches_clients_ports_and_neighbors(tmp_path):
                 assert client["device_ip"] == "10.0.1.50"
                 assert client["wlc_device_id"] == wlc_id
                 assert data["totals"]["devices"] == 0
-                assert data["totals"]["switch_ports"] == 0
                 assert data["totals"]["neighbors"] == 0
 
             data = await global_search(q="corp-wifi", limit=50, session=session)
             assert sorted(c["mac"] for c in data["clients"]) == [
                 "11:22:33:44:55:66", "11:22:33:44:55:77",
             ]
-
-            # Switch port MAC table: MAC, IP, port name and port description.
-            data = await global_search(q="10.0.5.9", limit=50, session=session)
-            assert data["totals"]["switch_ports"] == 1
-            entry = data["switch_ports"][0]
-            assert entry["mac"] == "AA:BB:CC:DD:EE:99"
-            assert entry["ip_address"] == "10.0.5.9"
-            assert entry["port"] == "Gi1/0/5"
-            assert entry["port_description"] == "desk port"
-            assert entry["oper_status"] == "up"
-            assert entry["device_id"] == sw_id
-            assert entry["device_name"] == "SW-Core"
-
-            for query in ("aabbccddee99", "AA:BB:CC:DD:EE:99", "aabb.ccdd.ee99"):
-                data = await global_search(q=query, limit=50, session=session)
-                assert data["totals"]["switch_ports"] == 1, query
-                assert data["switch_ports"][0]["mac"] == "AA:BB:CC:DD:EE:99"
-
-            data = await global_search(q="aa-bb-cc-dd-ee-98", limit=50, session=session)
-            assert data["totals"]["switch_ports"] == 1
-            assert data["switch_ports"][0]["ip_address"] is None
-
-            data = await global_search(q="desk port", limit=50, session=session)
-            assert data["totals"]["switch_ports"] == 2
-            assert {e["mac"] for e in data["switch_ports"]} == {
-                "AA:BB:CC:DD:EE:99", "AA:BB:CC:DD:EE:98",
-            }
-
-            data = await global_search(q="Gi1/0/5", limit=50, session=session)
-            assert data["totals"]["switch_ports"] == 2
 
             # LLDP neighbors: name, IP, chassis MAC and description.
             for query in ("uplink-core", "10.0.3.2", "001122334455", "00:11:22:33:44:55"):
@@ -369,10 +309,10 @@ async def test_global_search_matches_clients_ports_and_neighbors(tmp_path):
 
             # Unsupported snapshots (and malformed JSON) never match.
             for query in ("ghost-neighbor", "DE:AD:BE:EF:00:01", "DEADBEEF0001",
-                          "ghost", "GhostPort", "DE:AD:BE:EF:00:02"):
+                          "ghost"):
                 data = await global_search(q=query, limit=50, session=session)
                 assert data["totals"] == {
-                    "devices": 0, "clients": 0, "switch_ports": 0, "neighbors": 0,
+                    "devices": 0, "clients": 0, "neighbors": 0,
                 }, query
     finally:
         await engine.dispose()
@@ -384,10 +324,10 @@ async def test_global_search_device_section_and_limit(tmp_path):
     try:
         async with session_factory() as session:
             ids = await _seed_global_search(session)
-            data = await global_search(q="  aabbccddee99  ", limit=1, session=session)
-            assert data["query"] == "aabbccddee99"
-            assert data["totals"]["switch_ports"] == 1
-            assert len(data["switch_ports"]) == 1
+            data = await global_search(q="  aaaa.aaaa.aaaa  ", limit=1, session=session)
+            assert data["query"] == "aaaa.aaaa.aaaa"
+            assert data["totals"]["devices"] == 1
+            assert len(data["devices"]) == 1
 
             # Device fields (name, IP, MAC, serial, sys_name) go to "devices".
             data = await global_search(q="AP-Lobby", limit=50, session=session)
@@ -406,19 +346,18 @@ async def test_global_search_device_section_and_limit(tmp_path):
             assert [d["name"] for d in data["devices"]] == ["AP-Lobby"]
 
             # Limit is applied per category while totals keep the full count.
-            data = await global_search(q="Gi1/0/5", limit=1, session=session)
-            assert data["totals"]["switch_ports"] == 2
-            assert len(data["switch_ports"]) == 1
+            data = await global_search(q="corp-wifi", limit=1, session=session)
+            assert data["totals"]["clients"] == 2
+            assert len(data["clients"]) == 1
 
             # Empty / whitespace query returns empty sections without touching rows.
             for empty in ("", "   "):
                 data = await global_search(q=empty, limit=50, session=session)
                 assert data["devices"] == []
                 assert data["clients"] == []
-                assert data["switch_ports"] == []
                 assert data["neighbors"] == []
                 assert data["totals"] == {
-                    "devices": 0, "clients": 0, "switch_ports": 0, "neighbors": 0,
+                    "devices": 0, "clients": 0, "neighbors": 0,
                 }
     finally:
         await engine.dispose()

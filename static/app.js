@@ -457,7 +457,7 @@
             .forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: buttons ---
-        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp','btnRefreshApClients','btnRefreshLldp','btnRefreshSwitchPorts'].forEach(id => hideEl(document.getElementById(id), isReadonly));
+        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp','btnRefreshApClients','btnRefreshLldp'].forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: hide configuration completely when locked ---
         ['deviceConfigSection','deviceConfigActions'].forEach(id => hideEl(document.getElementById(id), isReadonly));
@@ -1092,7 +1092,7 @@
         });
     };
 
-    // --- GLOBAL SEARCH (devices, AP clients, switch port MACs, neighbors) ---
+    // --- GLOBAL SEARCH (devices, AP clients, LLDP/CDP neighbors) ---
     let _globalSearchSeq = 0;
 
     window.openDeviceById = function(deviceId, pushCurrent) {
@@ -1142,15 +1142,13 @@
         if (!resultsEl) return;
         const devices = Array.isArray(data && data.devices) ? data.devices : [];
         const clients = Array.isArray(data && data.clients) ? data.clients : [];
-        const switchPorts = Array.isArray(data && data.switch_ports) ? data.switch_ports : [];
         const neighbors = Array.isArray(data && data.neighbors) ? data.neighbors : [];
         const totals = (data && data.totals && typeof data.totals === 'object') ? data.totals : {};
         const totalOf = (key, arr) => (typeof totals[key] === 'number') ? totals[key] : arr.length;
         const totalDevices = totalOf('devices', devices);
         const totalClients = totalOf('clients', clients);
-        const totalPorts = totalOf('switch_ports', switchPorts);
         const totalNeighbors = totalOf('neighbors', neighbors);
-        const totalCount = totalDevices + totalClients + totalPorts + totalNeighbors;
+        const totalCount = totalDevices + totalClients + totalNeighbors;
 
         if (summaryEl) {
             summaryEl.innerText = totalCount
@@ -1158,7 +1156,7 @@
                 : '';
         }
         if (!totalCount) {
-            resultsEl.innerHTML = `<div class="text-secondary fst-italic py-3">No device, AP client, switch port MAC or neighbor matches "${escapeHtml(query)}".</div>`;
+            resultsEl.innerHTML = `<div class="text-secondary fst-italic py-3">No device, AP client or neighbor matches "${escapeHtml(query)}".</div>`;
             return;
         }
 
@@ -1198,20 +1196,6 @@
             </div>`;
         }).join('');
 
-        const portItems = switchPorts.map(p => {
-            const desc = (snmpHasValue(p.port_description) && p.port_description !== p.port) ? ' \u2014 ' + p.port_description : '';
-            const oper = snmpHasValue(p.oper_status) ? String(p.oper_status) : '';
-            const operClass = oper === 'up' ? 'text-success' : (oper === 'down' ? 'text-danger' : 'text-secondary');
-            const where = _searchDeviceLabel(p.device_name, p.device_ip, p.device_id);
-            return `<div class="py-2 px-2" ${_searchDeviceAttrs(p.device_id)} title="Open switch details" style="cursor: pointer; border-bottom: 1px solid #1f1f1f;">
-                <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
-                    <span class="text-white" style="font-family: monospace;">${escapeHtml(p.mac || '\u2014')}</span>
-                    <span class="text-secondary text-nowrap" style="font-family: monospace; font-size: 0.72rem;">${escapeHtml(snmpHasValue(p.ip_address) ? p.ip_address : '')}</span>
-                </div>
-                <div class="text-secondary" style="font-size: 0.72rem; word-break: break-word;">Switch ${escapeHtml(where)} \u00b7 port <span class="text-white">${escapeHtml(p.port || 'Port')}</span>${escapeHtml(desc)}${oper ? ` <span class="${operClass}">${escapeHtml(oper)}</span>` : ''}</div>
-            </div>`;
-        }).join('');
-
         const neighborItems = neighbors.map(n => {
             const proto = n.protocol || 'LLDP';
             const protoClass = proto === 'CDP' ? 'text-info' : 'text-warning';
@@ -1234,7 +1218,6 @@
         resultsEl.innerHTML =
             _searchSection('Devices', totalDevices, devices.length, deviceItems) +
             _searchSection('AP Clients', totalClients, clients.length, clientItems) +
-            _searchSection('Switch Port MACs', totalPorts, switchPorts.length, portItems) +
             _searchSection('Neighbors (LLDP / CDP)', totalNeighbors, neighbors.length, neighborItems);
     }
 
@@ -1247,7 +1230,7 @@
         const seq = ++_globalSearchSeq;
         if (!query) {
             if (summaryEl) summaryEl.innerText = '';
-            resultsEl.innerHTML = '<div class="text-secondary fst-italic py-3">Type a MAC address, IP address, device name, serial number, SSID, switch port or neighbor to search.</div>';
+            resultsEl.innerHTML = '<div class="text-secondary fst-italic py-3">Type a MAC address, IP address, device name, serial number, SSID or neighbor to search.</div>';
             return;
         }
         if (summaryEl) summaryEl.innerText = 'Searching...';
@@ -1793,87 +1776,6 @@
         }).join('');
     }
 
-    // Switch port MAC table (BRIDGE-MIB / Q-BRIDGE-MIB FDB) stored by the
-    // on-demand refresh. Shows the last snapshot only; opening the panel never
-    // queries the switch.
-    function renderSwitchPortsDetails(dev) {
-        const section = document.getElementById('switchPortsSection');
-        if (!section) return;
-        const snmpEnabled = !!(dev && (dev.snmp_version === 'v2c' || dev.snmp_version === 'v3'));
-        section.style.display = snmpEnabled ? 'block' : 'none';
-        if (!snmpEnabled) return;
-
-        const updatedEl = document.getElementById('detailSwitchPortsUpdated');
-        const listEl = document.getElementById('switchPortsList');
-        const data = dev && dev.switch_ports_data;
-
-        if (updatedEl) {
-            if (snmpHasValue(dev.switch_ports_updated_at)) {
-                const dt = new Date(dev.switch_ports_updated_at);
-                updatedEl.innerText = isNaN(dt.getTime())
-                    ? 'Last fetched: not recorded'
-                    : 'Last fetched: ' + dt.toLocaleString();
-            } else {
-                updatedEl.innerText = 'Never fetched';
-            }
-        }
-        if (!listEl) return;
-
-        if (!data || typeof data !== 'object') {
-            listEl.innerHTML = '<span class="fst-italic">No switch port MAC table fetched yet. Click Refresh to query the switch.</span>';
-            return;
-        }
-        if (data.supported === false) {
-            listEl.innerHTML = '<span class="fst-italic">This device does not expose a bridge MIB (BRIDGE-MIB / Q-BRIDGE-MIB); it may not be a switch or SNMP view access is restricted.</span>';
-            return;
-        }
-        const ports = Array.isArray(data.ports) ? data.ports : [];
-        const metaParts = [];
-        if (data.source === 'qbridge') metaParts.push('Source: Q-BRIDGE-MIB (per-VLAN FDB)');
-        else if (data.source === 'bridge') metaParts.push('Source: BRIDGE-MIB');
-        if (snmpHasValue(data.total_macs)) metaParts.push(snmpFormatCount(data.total_macs) + ' MACs');
-        if (data.truncated) metaParts.push('truncated');
-        const metaHtml = metaParts.length
-            ? `<div class="text-secondary mb-2" style="font-size: 0.7rem;">${escapeHtml(metaParts.join(' \u00b7 '))}</div>`
-            : '';
-        if (!ports.length) {
-            listEl.innerHTML = metaHtml + '<span class="fst-italic">No learned MAC addresses reported by this device.</span>';
-            return;
-        }
-        const hintHtml = '<div class="text-secondary mb-2" style="font-size: 0.68rem;">MACs are learned on each port by the switch. Uplink/trunk ports list every MAC reachable behind them, and a MAC learned on several VLANs is shown once per port. IP addresses come from the switch ARP table when available.</div>';
-        const portsHtml = ports.map(port => {
-            if (!port || typeof port !== 'object') return '';
-            const macs = Array.isArray(port.macs) ? port.macs : [];
-            const oper = snmpHasValue(port.oper_status) ? String(port.oper_status) : '';
-            const operClass = oper === 'up' ? 'text-success' : (oper === 'down' ? 'text-danger' : 'text-secondary');
-            const title = escapeHtml(port.name || 'Port');
-            const desc = (snmpHasValue(port.description) && port.description !== port.name)
-                ? `<span class="text-secondary" style="font-size: 0.68rem;"> \u2014 ${escapeHtml(port.description)}</span>`
-                : '';
-            const countNum = snmpHasValue(port.mac_count) ? Number(port.mac_count) : macs.length;
-            const countLabel = snmpFormatCount(countNum) + (countNum === 1 ? ' MAC' : ' MACs');
-            const header = `<span class="text-white fw-semibold">${title}</span>${desc} <span class="${operClass}" style="font-size: 0.7rem;">${escapeHtml(oper || 'n/a')}</span> <span class="text-secondary" style="font-size: 0.7rem;">\u00b7 ${escapeHtml(countLabel)}</span>`;
-            if (!macs.length) {
-                return `<div class="py-1" style="border-bottom: 1px solid #1f1f1f;">${header}</div>`;
-            }
-            const macRows = macs.map(entry => {
-                if (!entry || typeof entry !== 'object') return '';
-                const ip = snmpHasValue(entry.ip_address)
-                    ? `<span class="text-secondary"> \u00b7 ${escapeHtml(entry.ip_address)}</span>`
-                    : '';
-                return `<div style="font-family: monospace; padding: 1px 0;"><span class="text-white">${escapeHtml(entry.mac || '\u2014')}</span>${ip}</div>`;
-            }).join('');
-            const more = port.macs_truncated
-                ? '<div class="text-warning-emphasis fst-italic" style="font-size: 0.7rem;">More MACs were learned on this port than stored (per-port limit reached).</div>'
-                : '';
-            return `<details class="py-1" style="border-bottom: 1px solid #1f1f1f;">
-                <summary style="cursor: pointer;">${header}</summary>
-                <div class="ps-2 pt-1 pb-1" style="font-size: 0.74rem; line-height: 1.55;">${macRows}${more}</div>
-            </details>`;
-        }).join('');
-        listEl.innerHTML = metaHtml + hintHtml + portsHtml;
-    }
-
     // Clients associated to an AP, as last reported by its WLC.
     function renderApClientList(dev) {
         const el = document.getElementById('detailApClients');
@@ -2124,7 +2026,6 @@
 
         renderSnmpDetails(dev);
         renderLldpDetails(dev);
-        renderSwitchPortsDetails(dev);
         renderWlcApsSection(dev);
         renderApClientsDetails(dev);
 
@@ -2134,7 +2035,7 @@
             f.disabled = detailReadonly;
         });
         // Hide the configuration form and lock-gated actions entirely when locked
-        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp', 'btnRefreshApClients', 'btnRefreshLldp', 'btnRefreshSwitchPorts'].forEach(id => {
+        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp', 'btnRefreshApClients', 'btnRefreshLldp'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.classList.toggle('d-none', detailReadonly);
         });
@@ -2310,42 +2211,6 @@
                     showErrorToast((err && err.message) || 'LLDP refresh failed');
                     lldpBtn.innerHTML = defaultHtml;
                     lldpBtn.disabled = false;
-                });
-            return;
-        }
-
-        // On-demand bridge FDB / ARP fetch for any SNMP-enabled switch
-        const switchPortsBtn = e.target.closest ? e.target.closest('#btnRefreshSwitchPorts') : null;
-        if (switchPortsBtn) {
-            const dev = window.currentOpenDevice;
-            if (!dev || switchPortsBtn.disabled) return;
-            const defaultHtml = '<i class="bi bi-arrow-clockwise"></i> Refresh';
-            switchPortsBtn.disabled = true;
-            switchPortsBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" style="width: 0.75rem; height: 0.75rem;"></span>Fetching...';
-            authFetch(`/api/devices/${dev.id}/switch-ports/refresh`, { method: 'POST' })
-                .then(r => r.json().catch(() => null).then(body => {
-                    if (!r.ok) throw new Error(apiErrorDetail(body, 'Switch port refresh failed'));
-                    return body;
-                }))
-                .then(body => {
-                    const stillOpen = window.currentOpenDevice && window.currentOpenDevice.id === dev.id;
-                    if (body && body.device && stillOpen) {
-                        window.currentOpenDevice = Object.assign({}, window.currentOpenDevice, body.device);
-                        renderSwitchPortsDetails(window.currentOpenDevice);
-                    }
-                    switchPortsBtn.innerHTML = '<i class="bi bi-check2"></i> Updated';
-                    switchPortsBtn.disabled = false;
-                    setTimeout(() => {
-                        if (!switchPortsBtn.disabled && document.body.contains(switchPortsBtn)) {
-                            switchPortsBtn.innerHTML = defaultHtml;
-                        }
-                    }, 1500);
-                    triggerRefresh(false);
-                })
-                .catch(err => {
-                    showErrorToast((err && err.message) || 'Switch port refresh failed');
-                    switchPortsBtn.innerHTML = defaultHtml;
-                    switchPortsBtn.disabled = false;
                 });
             return;
         }

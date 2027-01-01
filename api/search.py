@@ -1,9 +1,8 @@
-"""Global search across devices, AP clients, switch port MAC tables and neighbors.
+"""Global search across devices, AP clients and neighbors.
 
 One query string is matched against:
   * devices           (name, IP, MACs, serial, model, vendor, remark, ...)
   * AP clients        (clients stored per AP by the WLC client refresh)
-  * switch port MACs  (bridge FDB snapshots stored per switch)
   * LLDP/CDP neighbors (neighbor snapshots stored per device)
 
 All matching is read-only and done against snapshots already in the database;
@@ -25,7 +24,7 @@ from database.session import get_db
 
 router = APIRouter()
 
-_JSON_COLUMNS = ("ap_clients_data", "lldp_data", "ap_cdp_data", "switch_ports_data")
+_JSON_COLUMNS = ("ap_clients_data", "lldp_data", "ap_cdp_data")
 
 
 def _safe_json_loads(value):
@@ -105,38 +104,6 @@ def _search_clients(device, blob, query_lower, mac_fragment):
     return results
 
 
-def _search_switch_ports(device, blob, query_lower, mac_fragment):
-    data = _safe_json_loads(blob)
-    if not isinstance(data, dict) or not data.get("supported"):
-        return []
-    ports = data.get("ports")
-    if not isinstance(ports, list):
-        return []
-    results = []
-    for port in ports:
-        if not isinstance(port, dict):
-            continue
-        port_matches = _matches_any(port, ("name", "description"), query_lower, mac_fragment)
-        macs = port.get("macs")
-        if not isinstance(macs, list):
-            continue
-        for entry in macs:
-            if not isinstance(entry, dict):
-                continue
-            if not (port_matches or _matches_any(entry, ("mac", "ip_address"), query_lower, mac_fragment)):
-                continue
-            item = {
-                "mac": entry.get("mac"),
-                "ip_address": entry.get("ip_address"),
-                "port": port.get("name"),
-                "port_description": port.get("description"),
-                "oper_status": port.get("oper_status"),
-            }
-            item.update(_device_ref(device.id, device.name, device.ip_address))
-            results.append(item)
-    return results
-
-
 def _search_lldp(device, blob, query_lower, mac_fragment):
     data = _safe_json_loads(blob)
     if not isinstance(data, dict) or not data.get("supported"):
@@ -205,13 +172,13 @@ async def global_search(
     limit: int = Query(50, ge=1, le=200, description="Maximum results per category"),
     session: AsyncSession = Depends(get_db),
 ):
-    """Search devices, AP clients, switch port MAC tables and neighbors at once."""
+    """Search devices, AP clients and LLDP/CDP neighbors at once."""
     cleaned = (q or "").strip()
-    totals = {"devices": 0, "clients": 0, "switch_ports": 0, "neighbors": 0}
+    totals = {"devices": 0, "clients": 0, "neighbors": 0}
     if not cleaned:
         return {
             "query": cleaned, "limit": limit, "devices": [], "clients": [],
-            "switch_ports": [], "neighbors": [], "totals": totals,
+            "neighbors": [], "totals": totals,
         }
 
     query_lower = cleaned.lower()
@@ -259,21 +226,18 @@ async def global_search(
         .where(or_(*json_clauses))
         .order_by(func.lower(Device.name), Device.id)
     )
-    clients, switch_ports, neighbors = [], [], []
+    clients, neighbors = [], []
     for row in candidates:
         device = row[0]
-        clients_blob, lldp_blob, cdp_blob, switch_blob = row[1], row[2], row[3], row[4]
+        clients_blob, lldp_blob, cdp_blob = row[1], row[2], row[3]
         if clients_blob:
             clients.extend(_search_clients(device, clients_blob, query_lower, mac_fragment))
         if lldp_blob:
             neighbors.extend(_search_lldp(device, lldp_blob, query_lower, mac_fragment))
         if cdp_blob:
             neighbors.extend(_search_cdp(device, cdp_blob, query_lower, mac_fragment))
-        if switch_blob:
-            switch_ports.extend(_search_switch_ports(device, switch_blob, query_lower, mac_fragment))
 
     totals["clients"] = len(clients)
-    totals["switch_ports"] = len(switch_ports)
     totals["neighbors"] = len(neighbors)
 
     return {
@@ -281,7 +245,6 @@ async def global_search(
         "limit": limit,
         "devices": device_results,
         "clients": clients[:limit],
-        "switch_ports": switch_ports[:limit],
         "neighbors": neighbors[:limit],
         "totals": totals,
     }

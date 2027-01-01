@@ -165,7 +165,12 @@ def test_cleanup_backup_archive_indexes_and_retention(tmp_path, monkeypatch):
     # Pre-existing archive for an older retained month without report indexes
     arch_dir = tmp_path / "archives"
     arch_dir.mkdir()
+    # Pick a retained month (-1 or -2) distinct from the archive created for
+    # arch_minute (40 days ago); on the 1st-3rd of a month both land in -2.
+    arch_ym_tuple = (arch_minute.year, arch_minute.month)
     prev_ym = sched._shift_month(now.year, now.month, -2)
+    if prev_ym == arch_ym_tuple:
+        prev_ym = sched._shift_month(now.year, now.month, -1)
     old_archive_fn = f"archive_{prev_ym[0]}_{prev_ym[1]:02d}.db"
     ac = sqlite3.connect(arch_dir / old_archive_fn)
     _make_schema(ac)
