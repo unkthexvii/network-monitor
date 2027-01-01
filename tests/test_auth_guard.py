@@ -107,6 +107,7 @@ async def test_device_aps_public_in_readonly_and_unauthenticated(method, readonl
         "/api/devices/abc/aps",
         "/api/devices/1/apsx",
         "/api/devices/42",
+        "/api/devices/refresh-all",
         "/api/search",
     ],
 )
@@ -183,6 +184,38 @@ async def test_snmp_refresh_post_allowed_when_authenticated_and_unlocked():
 
 
 @pytest.mark.asyncio
+async def test_refresh_all_get_requires_auth_when_unlocked():
+    called = []
+    request = _make_request("GET", "/api/devices/refresh-all")
+
+    with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=False)):
+        response = await main.auth_guard(request, _call_next_ok(called))
+
+    assert response.status_code == 401
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_all_get_allowed_when_authenticated_and_unlocked():
+    called = []
+    token = main.session_store.create()
+    request = _make_request(
+        "GET",
+        "/api/devices/refresh-all",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    try:
+        with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=False)):
+            response = await main.auth_guard(request, _call_next_ok(called))
+    finally:
+        main.session_store.revoke(token)
+
+    assert response == "ok"
+    assert called == ["GET"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "path",
     [
@@ -190,6 +223,7 @@ async def test_snmp_refresh_post_allowed_when_authenticated_and_unlocked():
         "/api/devices/wlc/import",
         "/api/devices/9/clients/refresh",
         "/api/devices/9/lldp/refresh",
+        "/api/devices/refresh-all",
     ],
 )
 async def test_wlc_endpoints_blocked_in_readonly_and_require_auth_when_unlocked(path):
@@ -226,5 +260,6 @@ def test_public_get_path_helper():
     assert main._is_public_get_path("/api/devices/paginated") is True
     assert main._is_public_get_path("/api/devices/42") is False
     assert main._is_public_get_path("/api/devices/42/extra") is False
+    assert main._is_public_get_path("/api/devices/refresh-all") is False
     assert main._is_public_get_path("/api/search") is False
     assert main._is_public_get_path("/api/search/extra") is False

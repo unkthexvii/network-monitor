@@ -117,6 +117,7 @@ from database.session import init_db, dispose_engine
 from core.scheduler import start_scheduler, shutdown_scheduler
 from core.alert_engine import register_notify_callback
 from core.device_cache import device_cache
+from core.snmp_refresh import shutdown_bulk_refresh
 
 # Import routers
 from api.devices import router as devices_router
@@ -182,6 +183,9 @@ async def lifespan(app: FastAPI):
     # Shutdown
     logger.info("Shutting down Scheduler...")
     shutdown_scheduler()
+
+    # Cancel any running bulk SNMP + LLDP refresh before closing the DB pool
+    await shutdown_bulk_refresh()
 
     # Dispose the singleton SnmpEngine to clean up transport and MIB state
     from core.snmp_engine import reset_snmp_engine

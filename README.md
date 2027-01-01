@@ -84,6 +84,8 @@ When adding/editing a device:
 
 SNMP is fetched on demand: open the device's detail panel and click **Refresh** in the **SNMP Details** section. No background SNMP polling runs; each successful refresh replaces the stored snapshot and updates the "Last fetched" timestamp.
 
+For a single click across the whole inventory, use **Device Management** → **Refresh SNMP + LLDP**. It starts one background refresh for every device with SNMP `v2c`/`v3` configured (paused devices included), fetching SNMP first and then LLDP neighbors per device. Only one bulk refresh runs at a time, concurrency is bounded by `MONITOR_BULK_REFRESH_CONCURRENCY` (default 6), and LLDP is skipped for devices whose SNMP query fails. Each device is committed independently so a failure keeps its previous snapshot and never aborts the rest. Progress is reported over SSE at most once per second with a single completion event and one page refresh at the end; the button is hidden in read-only/unauthenticated mode. `GET /api/devices/refresh-all` returns the current/last job state.
+
 ### 4. Import APs from WLC (Optional)
 1. Go to **Device Management** → **Import APs from WLC**
 2. Select a monitored wireless controller from the list (its saved SNMP settings are reused automatically), or choose **Other / new WLC** and enter its IP address and SNMP credentials (v2c community or v3 user/auth/priv)
@@ -117,7 +119,7 @@ For any device with SNMP v2c/v3 enabled, the detail panel includes an **LLDP Nei
 |------|-----|-------------|
 | **Dashboard** | `/dashboard` | Summary stats, recent events, offline devices |
 | **Wall Display** | `/wall` | **Full-screen NOC wall** — hero counter, outage list, scrolling event feed, auto-scroll |
-| **Devices** | `/devices` | Device management, add/edit/delete, LAN discovery, import APs from WLC; search by name/IP/MAC/serial/model |
+| **Devices** | `/devices` | Device management, add/edit/delete, LAN discovery, import APs from WLC, one-click SNMP + LLDP refresh; search by name/IP/MAC/serial/model |
 | **Alerts** | `/alerts` | Alert history with filtering and search |
 | **Topology** | `/topology` | Interactive network topology map |
 | **Reports** | `/reports` | Performance reports (PDF export) |
@@ -143,6 +145,7 @@ All settings are in `core/config.py`. Override via environment variables:
 | `MONITOR_DATABASE_URL` | `sqlite+aiosqlite:///monitor.db` | Database path |
 | `MONITOR_DB_POOL_SIZE` | `3` | Connection pool size (SQLite WAL allows concurrent reads) |
 | `MONITOR_CACHE_TTL` | `60` | Dashboard/report cache TTL (seconds) |
+| `MONITOR_BULK_REFRESH_CONCURRENCY` | `6` | Max devices fetched concurrently by the on-demand bulk SNMP + LLDP refresh |
 | `MONITOR_READONLY` | `false` | Global read-only mode (disables all mutations) |
 | `MONITOR_DEFAULT_PASSWORD` | *(random)* | Initial admin password override |
 | `MONITOR_SESSION_HOURS` | `24` | Auth session lifetime (hours) |

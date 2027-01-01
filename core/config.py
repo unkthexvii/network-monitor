@@ -33,6 +33,10 @@ BACKUP_RETENTION_COUNT = int(os.getenv("MONITOR_BACKUP_KEEP", "3"))
 # === Dashboard Cache ===
 CACHE_TTL_SECONDS = int(os.getenv("MONITOR_CACHE_TTL", "60"))
 
+# === Bulk SNMP + LLDP Refresh ===
+# Maximum number of devices fetched concurrently by the manual bulk refresh.
+BULK_REFRESH_CONCURRENCY = max(1, int(os.getenv("MONITOR_BULK_REFRESH_CONCURRENCY", "6")))
+
 # === Read-Only Mode ===
 READONLY = os.getenv("MONITOR_READONLY", "").lower() in ("1", "true", "yes")
 

@@ -177,6 +177,84 @@
     }
 
     // =========================================================
+    // Bulk SNMP + LLDP Refresh (single-flight background job)
+    // =========================================================
+    var bulkRefreshState = null;
+    var _bulkRefreshSeenJob = null;
+    var BULK_REFRESH_BTN_HTML = '<i class="bi bi-arrow-repeat"></i> Refresh SNMP + LLDP';
+
+    function bulkJobKey(state) {
+        if (!state || !state.job_id) return null;
+        return (state.instance_id || '') + ':' + state.job_id;
+    }
+
+    function updateBulkRefreshButton(state) {
+        var btn = document.getElementById('btnRefreshAllSnmp');
+        if (!btn) return;
+        var disabled, html;
+        if (state && state.running) {
+            var completed = state.completed || 0;
+            var total = state.total || 0;
+            disabled = true;
+            html = '<span class="spinner-border spinner-border-sm me-1" style="width: 0.75rem; height: 0.75rem;"></span>Refreshing ' + escapeHtml(completed + '/' + total) + '...';
+        } else {
+            disabled = false;
+            html = BULK_REFRESH_BTN_HTML;
+        }
+        if (btn.disabled !== disabled) btn.disabled = disabled;
+        if (btn.innerHTML !== html) btn.innerHTML = html;
+    }
+
+    function bulkRefreshSummary(state) {
+        state = state || {};
+        var parts = [
+            'SNMP updated ' + (state.snmp_updated || 0) + '/' + (state.total || 0),
+            'LLDP updated ' + (state.lldp_updated || 0)
+        ];
+        if (state.lldp_skipped) parts.push('LLDP skipped ' + state.lldp_skipped);
+        var failed = (state.snmp_failed || 0) + (state.lldp_failed || 0);
+        if (failed) parts.push('failed ' + failed);
+        return parts.join(', ');
+    }
+
+    function handleBulkRefreshComplete(state) {
+        state = state || bulkRefreshState || {};
+        bulkRefreshState = state;
+        updateBulkRefreshButton(state);
+        var key = bulkJobKey(state);
+        if (!key || key === _bulkRefreshSeenJob) return;
+        _bulkRefreshSeenJob = key;
+        if (!isWriteBlocked()) {
+            if (state.error) showErrorToast(state.error);
+            else showSuccessToast('Refresh complete: ' + bulkRefreshSummary(state), 6000);
+        }
+        // One refresh at the end of the job; progress events never reload pages.
+        triggerRefresh(false);
+    }
+
+    function syncBulkRefreshState(notifyCompleted) {
+        if (!window.isAuthenticated) {
+            bulkRefreshState = null;
+            updateBulkRefreshButton(null);
+            return Promise.resolve(null);
+        }
+        return fetch('/api/devices/refresh-all', { credentials: 'include' })
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .then(function(state) {
+                if (!state) return null;
+                bulkRefreshState = state;
+                updateBulkRefreshButton(state);
+                var key = bulkJobKey(state);
+                if (!state.running && key && key !== _bulkRefreshSeenJob) {
+                    if (notifyCompleted) handleBulkRefreshComplete(state);
+                    else _bulkRefreshSeenJob = key;
+                }
+                return state;
+            })
+            .catch(function() { return null; });
+    }
+
+    // =========================================================
     // SSE — managed via shared sse.js
     // =========================================================
     function showSseBanner(html, persistent) {
@@ -201,6 +279,13 @@
                 if (data.status) playStatusSound(data.status);
             },
             discover_complete: function(data) { handleDiscoverComplete(data); },
+            snmp_refresh_progress: function(data) {
+                bulkRefreshState = data;
+                updateBulkRefreshButton(data);
+            },
+            snmp_refresh_complete: function(data) {
+                handleBulkRefreshComplete(data);
+            },
             discover_error: function(data) {
                 var state2 = document.getElementById('discoverState2');
                 var state3 = document.getElementById('discoverState3');
@@ -221,6 +306,7 @@
             // disconnected do not leave the UI stale.
             if (!initialSseConnect) {
                 triggerRefresh(false);
+                syncBulkRefreshState(true);
             }
             initialSseConnect = false;
         },
@@ -284,11 +370,24 @@
         setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, duration);
     }
 
+    function showInfoToast(message, duration) {
+        duration = duration || 4000;
+        const existing = document.getElementById('infoToast');
+        if (existing) existing.remove();
+        const toast = document.createElement('div');
+        toast.id = 'infoToast';
+        toast.style.cssText = 'position:fixed; bottom:20px; left:50%; transform:translateX(-50%); z-index:99999; background:#1e1e1e; color:#60a5fa; border:1px solid #60a5fa44; border-radius:8px; padding:12px 24px; font-size:0.9rem; box-shadow:0 4px 20px rgba(0,0,0,0.5); transition:opacity 0.3s;';
+        toast.innerHTML = '<i class="bi bi-info-circle me-2"></i> ' + escapeHtml(message);
+        document.body.appendChild(toast);
+        setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, duration);
+    }
+
     function refreshReadonly() {
         return fetch('/api/readonly', {credentials: 'include'}).then(r => r.json()).then(data => {
             window.isReadonly = data.readonly;
             window.isAuthenticated = data.authenticated;
             updateAuthUI();
+            syncBulkRefreshState(false);
         });
     }
 
@@ -303,6 +402,7 @@
         }).then(data => {
             window.isReadonly = data.readonly;
             updateAuthUI();
+            syncBulkRefreshState(false);
             // Refresh the page list to reflect new state
             triggerRefresh(false);
         }).catch(e => showErrorToast(e.message));
@@ -446,7 +546,9 @@
         hideEl(document.querySelector('button[data-bs-target="#addDeviceModal"]'), isReadonly);
         hideEl(document.querySelector('button[data-bs-target="#discoverLanModal"]'), isReadonly);
         hideEl(document.querySelector('button[data-bs-target="#importWlcModal"]'), isReadonly);
+        hideEl(document.getElementById('btnRefreshAllSnmp'), isReadonly);
         hideEl(Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Export CSV')), isReadonly);
+        updateBulkRefreshButton(bulkRefreshState);
 
         // --- Device list: row checkboxes and trash icons ---
         document.querySelectorAll('.row-checkbox, #device-management-list .bi-trash').forEach(el => hideEl(el, isReadonly));
@@ -478,6 +580,7 @@
         window.isReadonly = data.readonly;
         window.isAuthenticated = data.authenticated;
         updateAuthUI();
+        syncBulkRefreshState(false);
     });
 
     // =========================================================
@@ -1079,6 +1182,17 @@
                         </td>
                     </tr>`;
             }).join('');
+
+            // Keep an open detail panel's SNMP/LLDP sections in sync when its
+            // device is on the reloaded page (e.g. after a bulk refresh).
+            if (window.currentOpenDevice) {
+                const updatedOpen = items.find(d => d.id === window.currentOpenDevice.id);
+                if (updatedOpen) {
+                    window.currentOpenDevice = Object.assign({}, window.currentOpenDevice, updatedOpen);
+                    renderSnmpDetails(window.currentOpenDevice);
+                    renderLldpDetails(window.currentOpenDevice);
+                }
+            }
 
             document.querySelectorAll('.row-checkbox').forEach(cb => {
                 cb.addEventListener('change', toggleBulkDeleteBtn);
@@ -1945,6 +2059,52 @@
 
     // Save config button
     document.addEventListener('click', function(e) {
+        const refreshAllBtn = e.target.closest ? e.target.closest('#btnRefreshAllSnmp') : null;
+        if (refreshAllBtn) {
+            if (refreshAllBtn.disabled) return;
+            refreshAllBtn.disabled = true;
+            refreshAllBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" style="width: 0.75rem; height: 0.75rem;"></span>Starting...';
+            authFetch('/api/devices/refresh-all', { method: 'POST' })
+                .then(r => r.json().catch(() => null).then(body => {
+                    if (r.status === 409 && body && body.state) {
+                        return { started: false, running: true, state: body.state };
+                    }
+                    if (!r.ok) throw new Error(apiErrorDetail(body, 'Failed to start SNMP + LLDP refresh'));
+                    return body || {};
+                }))
+                .then(body => {
+                    if (body.running && body.state) {
+                        const runningKey = bulkJobKey(body.state);
+                        if (!(runningKey && runningKey === _bulkRefreshSeenJob)) {
+                            bulkRefreshState = body.state;
+                            updateBulkRefreshButton(body.state);
+                        } else {
+                            updateBulkRefreshButton(bulkRefreshState);
+                        }
+                        showInfoToast('SNMP + LLDP refresh is already running', 3000);
+                        return;
+                    }
+                    if (body.started === false) {
+                        updateBulkRefreshButton(bulkRefreshState);
+                        showInfoToast(body.message || 'No SNMP-enabled devices to refresh', 4000);
+                        return;
+                    }
+                    const startedState = body.state || { running: true };
+                    const key = bulkJobKey(startedState);
+                    // The completion SSE event may have arrived before this response.
+                    if (!(key && key === _bulkRefreshSeenJob)) {
+                        bulkRefreshState = startedState;
+                        updateBulkRefreshButton(startedState);
+                    }
+                    showInfoToast('Refreshing SNMP + LLDP for all SNMP-enabled devices...', 3000);
+                })
+                .catch(err => {
+                    showErrorToast((err && err.message) || 'Failed to start SNMP + LLDP refresh');
+                    updateBulkRefreshButton(bulkRefreshState);
+                });
+            return;
+        }
+
         const refreshBtn = e.target.closest ? e.target.closest('#btnRefreshSnmp') : null;
         if (refreshBtn) {
             const dev = window.currentOpenDevice;

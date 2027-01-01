@@ -15,12 +15,20 @@ from database.models import Device, DeviceStatus, MinuteStat
 from database.repository import get_all_devices, get_device, create_device, update_device, delete_device
 from sqlalchemy import select, func
 from datetime import datetime, timedelta, timezone
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 import io
 import csv
 from core.pagination import paginate
 from core.utils import get_default_check_interval
 from core.device_cache import device_cache
+from core.snmp_refresh import (
+    apply_lldp_snapshot,
+    apply_snmp_snapshot,
+    get_bulk_refresh_state,
+    get_or_create_status,
+    load_snmp_devices,
+    start_bulk_refresh,
+)
 from api.stream import sse_publisher
 
 logger = logging.getLogger(__name__)
@@ -566,6 +574,63 @@ async def discover_lan(req: DiscoverRequest, background_tasks: BackgroundTasks):
     return {"message": "Discovery started"}
 
 
+@router.get("/api/devices/refresh-all")
+async def read_refresh_all_status():
+    """Return the current/last bulk SNMP + LLDP refresh job state."""
+    return get_bulk_refresh_state()
+
+
+@router.post("/api/devices/refresh-all")
+async def refresh_all_devices(session: AsyncSession = Depends(get_db)):
+    """Start a background SNMP + LLDP refresh for every SNMP-enabled device.
+
+    Returns immediately; progress and completion are reported over SSE
+    (`snmp_refresh_progress`, `snmp_refresh_complete`). Only one bulk refresh
+    may run at a time (409 otherwise).
+    """
+    current = get_bulk_refresh_state()
+    if current["running"]:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": "SNMP + LLDP refresh is already running", "state": current},
+        )
+
+    snapshots = await load_snmp_devices(session)
+    if not snapshots:
+        return {
+            "message": "No SNMP-enabled devices to refresh",
+            "started": False,
+            "state": get_bulk_refresh_state(),
+        }
+
+    # Reuse the same database engine as the request so the background job
+    # writes through the same pool (and test overrides apply automatically).
+    session_factory = None
+    bind = session.bind
+    if bind is not None:
+        from sqlalchemy.ext.asyncio import async_sessionmaker
+        session_factory = async_sessionmaker(bind, expire_on_commit=False)
+
+    started = start_bulk_refresh(
+        snapshots,
+        session_factory=session_factory,
+        publisher=sse_publisher,
+    )
+    if started is None:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "SNMP + LLDP refresh is already running",
+                "state": get_bulk_refresh_state(),
+            },
+        )
+    return {
+        "message": "Refresh started",
+        "started": True,
+        "state": started,
+    }
+
+
 @router.post("/api/devices/{device_id}/snmp/refresh")
 async def refresh_device_snmp(device_id: int, session: AsyncSession = Depends(get_db)):
     """Fetch SNMP data on demand and save it as the device's current snapshot."""
@@ -600,25 +665,9 @@ async def refresh_device_snmp(device_id: int, session: AsyncSession = Depends(ge
     if data is None:
         raise HTTPException(status_code=502, detail="SNMP device did not respond — previous snapshot kept")
 
-    status_result = await session.execute(
-        select(DeviceStatus).where(DeviceStatus.device_id == device_id)
-    )
-    status = status_result.scalar_one_or_none()
-    if status is None:
-        status = DeviceStatus(device_id=device_id, status="UNKNOWN", fail_count=0)
-        session.add(status)
-
+    status = await get_or_create_status(session, device_id)
     # A successful refresh replaces the whole SNMP snapshot.
-    status.sys_name = data.get("sys_name")
-    status.sys_contact = data.get("sys_contact")
-    status.sys_location = data.get("sys_location")
-    status.sys_descr = data.get("sys_descr")
-    status.sys_uptime = data.get("sys_uptime")
-    status.client_count = data.get("client_count")
-    status.ap_count = data.get("ap_count")
-    status.serial_number = data.get("serial_number")
-    status.snmp_custom_data = data.get("custom_data")
-    status.snmp_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    apply_snmp_snapshot(status, data)
     await session.commit()
 
     return {
@@ -667,15 +716,8 @@ async def refresh_device_lldp(device_id: int, session: AsyncSession = Depends(ge
     if not supported or not isinstance(neighbors, list):
         neighbors = []
 
-    status_result = await session.execute(
-        select(DeviceStatus).where(DeviceStatus.device_id == device_id)
-    )
-    status = status_result.scalar_one_or_none()
-    if status is None:
-        status = DeviceStatus(device_id=device_id, status="UNKNOWN", fail_count=0)
-        session.add(status)
-    status.lldp_data = json.dumps({"supported": supported, "neighbors": neighbors})
-    status.lldp_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    status = await get_or_create_status(session, device_id)
+    apply_lldp_snapshot(status, supported, neighbors)
     await session.commit()
 
     return {
