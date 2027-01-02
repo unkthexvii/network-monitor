@@ -107,6 +107,20 @@ For any device with SNMP v2c/v3 enabled, the detail panel includes an **LLDP Nei
 
 ---
 
+## Mute Alerts (Per Device)
+
+Flapping or noisy devices can be muted individually so they stop playing alarm sounds without stopping monitoring or hiding anything:
+
+- **Devices page:** click the speaker icon in a device row to mute/unmute it immediately. Muted devices show a muted-speaker icon next to their name in the table, dashboard offline list and dashboard event feed.
+- **Device detail panel:** under the configuration actions, choose a duration (`Mute until unmuted`, `1 hour`, `8 hours`, `24 hours` or `7 days`) and click **Mute Alerts**. While muted, the header shows a **MUTED** badge, the duration selector is hidden, and the button becomes **Unmute Alerts**; timed mutes show the local expiry time below the buttons.
+- **What is suppressed:** only the audible alarm for that device (`offline.mp3` / `online.mp3`) in the web UI and the `/wall` display. Other devices keep their normal sounds.
+- **What keeps working:** ping monitoring, state transitions, SSE updates, Alert history, dashboard recent events, wall outage list/hero counter/event feed, reports, topology and SNMP/LLDP refreshes all behave as before. Muted devices still appear as offline, still record Alert rows and are marked `MUTED` on the wall (and with a muted-speaker icon in the web UI) so you can see what is happening without being alarmed.
+- **Timed mute:** a timed mute expires automatically at `muted_until`; from then on transitions play sound again with no manual step. Expired mutes are reported as unmuted.
+- **Permissions:** muting is a mutation — it requires login and is blocked in read-only mode. The `MUTED` badge and icons remain visible to read-only/unauthenticated viewers.
+- **API:** `PUT /api/devices/{id}` accepts `"muted": true|false` and optional `"muted_until"` (ISO-8601; naive datetimes are treated as UTC, timezone-aware values are converted to UTC). `"muted": true` without `muted_until` mutes until explicitly unmuted; `"muted": false` always clears the mute and any expiry, as does an expiry already in the past; `"muted": null` and a lone `muted_until` are ignored. Device payloads include `"muted"` and `"muted_until"`; `status_change` SSE events include `"muted"` so clients know whether to skip audio. Saving other device settings never changes the mute state.
+
+---
+
 ## Searching
 
 **Device Management search** filters the device table as you type. It matches device name, IP address, AP radio/Ethernet MAC (`ap_mac` / `ap_ethernet_mac`), serial number, model, vendor, site, location, rack, remark and SNMP `sysName`/`sysLocation`. MAC searches ignore separators and case, so `aabb.ccdd.eeff`, `AA-BB-CC-DD-EE-FF`, `aabbccddeeff` and `AA:BB:CC:DD:EE:FF` all find the same device.
@@ -119,7 +133,7 @@ For any device with SNMP v2c/v3 enabled, the detail panel includes an **LLDP Nei
 |------|-----|-------------|
 | **Dashboard** | `/dashboard` | Summary stats, recent events, offline devices |
 | **Wall Display** | `/wall` | **Full-screen NOC wall** — hero counter, outage list, scrolling event feed, auto-scroll |
-| **Devices** | `/devices` | Device management, add/edit/delete, LAN discovery, import APs from WLC, one-click SNMP + LLDP refresh; search by name/IP/MAC/serial/model |
+| **Devices** | `/devices` | Device management, add/edit/delete, per-device alarm mute, LAN discovery, import APs from WLC, one-click SNMP + LLDP refresh; search by name/IP/MAC/serial/model |
 | **Alerts** | `/alerts` | Alert history with filtering and search |
 | **Topology** | `/topology` | Interactive network topology map |
 | **Reports** | `/reports` | Performance reports (PDF export) |

@@ -147,6 +147,7 @@ body {
 .event .device { font-weight: 600; font-size: 1.1rem; margin-bottom: 4px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .event .msg { font-size: 0.95rem; color: var(--text-secondary); }
 .event .time { font-family: var(--font-mono); font-size: 0.95rem; color: var(--text-muted); font-weight: 500; }
+.mute-badge { display: inline-block; margin-left: 8px; padding: 1px 6px; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.08em; line-height: 1.4; color: var(--paused); border: 1px solid var(--paused); border-radius: 4px; vertical-align: middle; }
 
 /* ==========================================================================
    New States & Animations

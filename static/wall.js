@@ -159,10 +159,11 @@ document.addEventListener("DOMContentLoaded", () => {
       row.dataset.id = dev.id;
       const remarkHtml = dev.remark ? ` title="${escapeHtml(dev.remark)}"` : '';
       const remarkStyle = dev.remark ? 'border-bottom: 1px dotted #888; cursor: help;' : '';
+      const muteBadge = dev.muted ? ' <span class="mute-badge" title="Alerts muted">MUTED</span>' : '';
 
       row.innerHTML = `
         <div class="indicator offline"></div>
-        <div class="name"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(dev.name || "UNKNOWN")}</span></div>
+        <div class="name"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(dev.name || "UNKNOWN")}</span>${muteBadge}</div>
         <div class="ip">${escapeHtml(dev.ip_address || "—")}</div>
         <div class="type">${escapeHtml(dev.device_type || "")}</div>
         <div class="down">${fmtExactTime(dev.offline_since)}</div>
@@ -194,12 +195,13 @@ document.addEventListener("DOMContentLoaded", () => {
       const st = String(e.status).toLowerCase();
       const remarkHtml = e.remark ? ` title="${escapeHtml(e.remark)}"` : '';
       const remarkStyle = e.remark ? 'border-bottom: 1px dotted #888; cursor: help;' : '';
+      const muteBadge = e.muted ? ' <span class="mute-badge" title="Alerts muted">MUTED</span>' : '';
 
       el.className = `event ${st}`;
       el.innerHTML = `
         <div class="icon"></div>
         <div class="event-body">
-          <div class="device"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(e.device_name || "UNKNOWN")}</span></div>
+          <div class="device"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(e.device_name || "UNKNOWN")}</span>${muteBadge}</div>
           <div style="font-size: 0.85rem; color: rgba(255,255,255,0.5); font-family: monospace; margin-bottom: 4px;">${escapeHtml(e.ip_address || "")}</div>
           <div class="msg">${fmtMsg(e.message || e.status)}</div>
         </div>
@@ -228,6 +230,7 @@ document.addEventListener("DOMContentLoaded", () => {
     
     const id = Number(data.device_id);
     const status = String(data.status || data.alert_type || "").toUpperCase();
+    const muted = !!data.muted;
 
     if (status !== "INITIALIZED") {
         pushEvent({
@@ -238,6 +241,7 @@ document.addEventListener("DOMContentLoaded", () => {
           message: data.message || status,
           timestamp: data.timestamp || new Date().toISOString(),
           remark: data.remark,
+          muted: muted,
           _new: true,
         });
     }
@@ -253,6 +257,7 @@ document.addEventListener("DOMContentLoaded", () => {
         };
         devicesMap.set(id, dev);
     }
+    dev.muted = muted;
     
     if (status === "PAUSED") {
         dev.enabled = false;
@@ -266,10 +271,11 @@ document.addEventListener("DOMContentLoaded", () => {
         dev.status = status;
         
         if (status === "OFFLINE" && oldStatus !== "OFFLINE") {
-            offlineAudio.play().catch(e => console.log("Audio blocked", e));
+            // Muted devices still show the outage row and event; only audio is skipped.
+            if (!muted) offlineAudio.play().catch(e => console.log("Audio blocked", e));
             dev.offline_since = data.timestamp;
         } else if (status === "ONLINE" && oldStatus === "OFFLINE") {
-            onlineAudio.play().catch(e => console.log("Audio blocked", e));
+            if (!muted) onlineAudio.play().catch(e => console.log("Audio blocked", e));
         }
     }
     
@@ -297,7 +303,8 @@ document.addEventListener("DOMContentLoaded", () => {
       status: e.alert_type || e.status || "",
       message: e.message || e.alert_type || e.status || "",
       timestamp: e.timestamp,
-      remark: e.remark
+      remark: e.remark,
+      muted: !!e.muted
     })).filter(e => (now - new Date(e.timestamp).getTime()) <= 24 * 60 * 60 * 1000)
       .slice(0, 50);
     railCount.textContent = eventList.length;

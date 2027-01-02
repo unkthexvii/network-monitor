@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi.responses import StreamingResponse, JSONResponse
 import io
 import csv
+from core.alert_engine import is_device_muted
 from core.pagination import paginate
 from core.utils import get_default_check_interval
 from core.device_cache import device_cache
@@ -45,9 +46,22 @@ def _safe_json_loads(value):
 router = APIRouter()
 
 
+def _utc_iso(value: Optional[datetime]) -> Optional[str]:
+    """Format a stored naive-UTC (or aware) datetime as a UTC ISO-8601 string."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    else:
+        value = value.astimezone(timezone.utc)
+    return value.isoformat()
+
+
 def _device_to_dict(device: Device, status_rec: Optional[DeviceStatus]) -> dict:
     """Build the standard JSON dict for a device + its live status.
     Used by both read_devices() and read_devices_paginated()."""
+    muted = is_device_muted(device)
+    muted_until = _utc_iso(device.muted_until) if muted else None
     return {
         "id": device.id,
         "name": device.name,
@@ -60,6 +74,8 @@ def _device_to_dict(device: Device, status_rec: Optional[DeviceStatus]) -> dict:
         "model": device.model,
         "check_interval": device.check_interval,
         "enabled": device.enabled,
+        "muted": muted,
+        "muted_until": muted_until,
         "remark": device.remark,
         "snmp_version": device.snmp_version,
         "snmp_community": "***" if device.snmp_community else None,
@@ -217,6 +233,8 @@ class DeviceUpdate(BaseModel):
     model: Optional[str] = None
     check_interval: Optional[int] = None
     enabled: Optional[bool] = None
+    muted: Optional[bool] = None
+    muted_until: Optional[datetime] = None
     remark: Optional[str] = None
     snmp_version: Optional[str] = None
     snmp_community: Optional[str] = None
@@ -433,8 +451,35 @@ async def edit_device(device_id: int, device: DeviceUpdate, session: AsyncSessio
         raise HTTPException(status_code=404, detail="Device not found")
         
     old_enabled = old_device.enabled
+    update_data = device.model_dump(exclude_unset=True)
 
-    updated = await update_device(session, device_id, device.model_dump(exclude_unset=True))
+    # Per-device alarm mute. `muted=True` mutes until explicitly unmuted;
+    # `muted_until` optionally sets an auto-expiry (aware datetimes are
+    # converted to naive UTC, matching the rest of the database). Unmuting
+    # always clears any expiry, and an expiry already in the past is treated
+    # as unmuted. Monitoring, Alert history and SSE updates are unaffected.
+    if "muted" in update_data:
+        muted_value = update_data.pop("muted")
+        muted_until = update_data.pop("muted_until", None)
+        if muted_value is None:
+            # Explicit null means "not specified": leave existing mute state alone.
+            pass
+        else:
+            muted = bool(muted_value)
+            if muted and muted_until is not None:
+                if muted_until.tzinfo is not None:
+                    muted_until = muted_until.astimezone(timezone.utc).replace(tzinfo=None)
+                if muted_until <= datetime.now(timezone.utc).replace(tzinfo=None):
+                    muted = False
+                    muted_until = None
+            else:
+                muted_until = None
+            update_data["alerts_muted"] = muted
+            update_data["muted_until"] = muted_until
+    else:
+        update_data.pop("muted_until", None)
+
+    updated = await update_device(session, device_id, update_data)
     if not updated:
         raise HTTPException(status_code=404, detail="Device not found")
         
@@ -453,8 +498,14 @@ async def edit_device(device_id: int, device: DeviceUpdate, session: AsyncSessio
         await notify_state_change(old_status, new_status, updated)
 
     await device_cache.refresh_from_db()
-    
-    return {"message": "Device updated successfully"}
+
+    muted_now = is_device_muted(updated)
+    muted_until_iso = _utc_iso(updated.muted_until) if muted_now else None
+    return {
+        "message": "Device updated successfully",
+        "muted": muted_now,
+        "muted_until": muted_until_iso,
+    }
 
 @router.delete("/api/devices/{device_id}")
 async def remove_device(device_id: int, session: AsyncSession = Depends(get_db)):

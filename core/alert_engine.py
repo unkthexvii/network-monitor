@@ -15,11 +15,44 @@ def register_notify_callback(cb):
     _notify_callback = cb
 
 
+def is_mute_active(alerts_muted, muted_until, now=None) -> bool:
+    """Return True when a device mute is currently active.
+
+    A mute with ``muted_until=None`` lasts until explicitly cleared; a timed
+    mute expires automatically once the naive-UTC deadline has passed.
+    """
+    if not alerts_muted:
+        return False
+    if muted_until is None:
+        return True
+    if now is None:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if getattr(muted_until, "tzinfo", None) is not None:
+        muted_until = muted_until.astimezone(timezone.utc).replace(tzinfo=None)
+    return muted_until > now
+
+
+def is_device_muted(dev, now=None) -> bool:
+    """Return True if audible alarms are currently muted for ``dev``.
+
+    Works with Device rows, CachedDevice instances and lightweight test
+    doubles; missing mute attributes default to unmuted.
+    """
+    return is_mute_active(
+        getattr(dev, "alerts_muted", False),
+        getattr(dev, "muted_until", None),
+        now=now,
+    )
+
+
 async def notify_state_change(old_status: str, new_status: str, dev) -> None:
     """
     Dispatch a state-change SSE event to connected clients.
     Uses the registered callback (typically sse_publisher from api/stream.py).
     Must be called AFTER the DB commit so clients only see persisted state.
+
+    The payload always carries the device's current ``muted`` state so clients
+    can skip audible alarms for muted devices while still showing the update.
     """
     if not _notify_callback:
         return
@@ -34,6 +67,7 @@ async def notify_state_change(old_status: str, new_status: str, dev) -> None:
         "remark": getattr(dev, "remark", None),
         "status": event_type,
         "message": message,
+        "muted": is_device_muted(dev),
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
     try:

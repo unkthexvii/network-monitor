@@ -32,6 +32,13 @@ class Device(Base):
     check_interval = Column(Integer, default=60)
     enabled = Column(Boolean, default=True)
     remark = Column(String)
+
+    # Per-device alarm mute. When alerts_muted is true, status changes are still
+    # recorded in Alert history and broadcast over SSE, but clients suppress
+    # audible alarms for this device. muted_until optionally auto-expires the
+    # mute (naive UTC; NULL means muted until explicitly unmuted).
+    alerts_muted = Column(Boolean, default=False)
+    muted_until = Column(DateTime)
     
     # SNMP Settings
     snmp_version = Column(String, default="None") # None, v2c, v3

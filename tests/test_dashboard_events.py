@@ -53,6 +53,7 @@ async def test_recent_events_include_device_id_and_skip_old_or_initialized(tmp_p
             assert first["device_name"] == "CoreSwitch"
             assert first["ip_address"] == "10.0.0.10"
             assert first["remark"] == "Core rack"
+            assert first["muted"] is False
             assert first["timestamp"].endswith("+00:00")
             assert resp["items"][1]["device_id"] == device.id
     finally:

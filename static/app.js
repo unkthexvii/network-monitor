@@ -276,7 +276,8 @@
         events: {
             status_change: function(data) {
                 triggerRefresh();
-                if (data.status) playStatusSound(data.status);
+                // Muted devices still update everywhere; only audible alarms are skipped.
+                if (data.status && !data.muted) playStatusSound(data.status);
             },
             discover_complete: function(data) { handleDiscoverComplete(data); },
             snmp_refresh_progress: function(data) {
@@ -550,15 +551,15 @@
         hideEl(Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Export CSV')), isReadonly);
         updateBulkRefreshButton(bulkRefreshState);
 
-        // --- Device list: row checkboxes and trash icons ---
-        document.querySelectorAll('.row-checkbox, #device-management-list .bi-trash').forEach(el => hideEl(el, isReadonly));
+        // --- Device list: row checkboxes, mute and trash icons ---
+        document.querySelectorAll('.row-checkbox, #device-management-list .bi-trash, #device-management-list .action-mute').forEach(el => hideEl(el, isReadonly));
 
         // --- Topology: ALL buttons ---
         ['btnSaveTopology','btnFitTopology','btnPhysicsToggle','btnAddTopologyTab','btnDeleteTopologyTab']
             .forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: buttons ---
-        ['btnSaveConfig','btnToggleMonitoring','btnRefreshSnmp','btnRefreshApClients','btnRefreshLldp'].forEach(id => hideEl(document.getElementById(id), isReadonly));
+        ['btnSaveConfig','btnToggleMonitoring','btnToggleMute','btnRefreshSnmp','btnRefreshApClients','btnRefreshLldp'].forEach(id => hideEl(document.getElementById(id), isReadonly));
 
         // --- Device detail offcanvas: hide configuration completely when locked ---
         ['deviceConfigSection','deviceConfigActions'].forEach(id => hideEl(document.getElementById(id), isReadonly));
@@ -719,11 +720,12 @@
                 const timeStr = new Date(evt.timestamp).toLocaleTimeString('en-GB', { hour12: true }).toUpperCase();
                 const remarkHtml = evt.remark ? ` title="${escapeHtml(evt.remark)}"` : '';
                 const remarkStyle = evt.remark ? 'border-bottom: 1px dotted #888; cursor: help;' : '';
+                const muteBadge = evt.muted ? ' <i class="bi bi-volume-mute text-warning" title="Alerts muted"></i>' : '';
                 return `
                     <li class="feed-item">
                         <div class="feed-icon"><i class="bi ${iconClass}"></i></div>
                         <div class="feed-details">
-                            <div class="feed-device"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(evt.device_name)}</span> <span class="text-secondary fw-normal ms-2" style="font-size:0.8rem;">${escapeHtml(evt.ip_address)}</span></div>
+                            <div class="feed-device"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(evt.device_name)}</span>${muteBadge} <span class="text-secondary fw-normal ms-2" style="font-size:0.8rem;">${escapeHtml(evt.ip_address)}</span></div>
                             <div class="feed-time">${timeStr}</div>
                         </div>
                         <div class="feed-status text-${textColor}">${escapeHtml(evt.alert_type)}</div>
@@ -740,7 +742,8 @@
             list.innerHTML = items.map(dev => {
                 const remarkHtml = dev.remark ? ` title="${escapeHtml(dev.remark)}"` : '';
                 const remarkStyle = dev.remark ? 'border-bottom: 1px dotted #888; cursor: help;' : '';
-                return `<tr><td class="text-white fw-medium"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(dev.name)}</span></td><td class="text-secondary" style="font-family: monospace;">${escapeHtml(dev.ip_address)}</td></tr>`;
+                const muteBadge = dev.muted ? ' <i class="bi bi-volume-mute text-warning" title="Alerts muted"></i>' : '';
+                return `<tr><td class="text-white fw-medium"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(dev.name)}</span>${muteBadge}</td><td class="text-secondary" style="font-family: monospace;">${escapeHtml(dev.ip_address)}</td></tr>`;
             }).join('');
         }, () => {
             const list = document.getElementById('offline-devices-list');
@@ -1167,18 +1170,28 @@
 
                 const remarkHtml = dev.remark ? ` title="${escapeHtml(dev.remark)}"` : '';
                 const remarkStyle = dev.remark ? 'border-bottom: 1px dotted #888; cursor: help;' : '';
+                const muteTitle = dev.muted
+                    ? (dev.muted_until ? 'Alerts muted until ' + new Date(dev.muted_until).toLocaleString() : 'Alerts muted until unmuted')
+                    : '';
+                const muteBadge = dev.muted
+                    ? ` <i class="bi bi-volume-mute text-warning" title="${escapeHtml(muteTitle)}" style="font-size: 0.85rem;"></i>`
+                    : '';
+                const rowActions = (window.isReadonly || !window.isAuthenticated)
+                    ? ''
+                    : `<i class="bi ${dev.muted ? 'bi-volume-up text-warning' : 'bi-volume-mute text-secondary'} action-mute" style="font-size: 1.05rem; cursor: pointer;" data-action="toggle-mute" data-id="${dev.id}" data-muted="${dev.muted ? '1' : '0'}" title="${dev.muted ? 'Unmute alarms' : 'Mute alarms'}"></i>
+                       <i class="bi bi-trash text-danger" style="font-size: 1.15rem; cursor: pointer;" data-action="delete-device" data-id="${dev.id}"></i>`;
 
                 return `
                     <tr style="cursor: pointer;" data-action="open-device" data-device="${enc}">
                         <td class="text-center stop-propagation">
                             ${(window.isReadonly || !window.isAuthenticated) ? '' : '<input class="form-check-input row-checkbox bg-transparent border-secondary shadow-none" type="checkbox" data-id="' + dev.id + '">'}
                         </td>
-                        <td class="text-white fw-medium"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(dev.name)}</span></td>
+                        <td class="text-white fw-medium"><span${remarkHtml} style="${remarkStyle}">${escapeHtml(dev.name)}</span>${muteBadge}</td>
                         <td class="text-secondary">${escapeHtml(dev.device_type)}</td>
                         <td class="text-secondary" style="font-family: monospace;">${escapeHtml(dev.ip_address)}</td>
                         <td class="text-${colorClass} fw-bold"><span class="indicator ind-${indClass}"></span>${escapeHtml(displayStatus)}</td>
                         <td class="text-center" style="vertical-align: middle;">
-                            ${(window.isReadonly || !window.isAuthenticated) ? '' : '<i class="bi bi-trash text-danger" style="font-size: 1.15rem; cursor: pointer;" data-action="delete-device" data-id="' + dev.id + '"></i>'}
+                            <div class="d-inline-flex align-items-center gap-3">${rowActions}</div>
                         </td>
                     </tr>`;
             }).join('');
@@ -1191,6 +1204,7 @@
                     window.currentOpenDevice = Object.assign({}, window.currentOpenDevice, updatedOpen);
                     renderSnmpDetails(window.currentOpenDevice);
                     renderLldpDetails(window.currentOpenDevice);
+                    renderDetailMuteState(window.currentOpenDevice);
                 }
             }
 
@@ -1930,6 +1944,35 @@
     // =========================================================
     const _detailHistory = [];
 
+    // Reflect a device's alarm-mute state in the detail panel controls.
+    function renderDetailMuteState(dev) {
+        const muted = !!(dev && dev.muted);
+        const muteBtn = document.getElementById('btnToggleMute');
+        if (muteBtn) {
+            muteBtn.innerHTML = muted
+                ? '<i class="bi bi-volume-up me-1"></i>Unmute Alerts'
+                : '<i class="bi bi-volume-mute me-1"></i>Mute Alerts';
+            muteBtn.classList.toggle('btn-outline-warning', !muted);
+            muteBtn.classList.toggle('btn-outline-secondary', muted);
+        }
+        const muteDuration = document.getElementById('muteDuration');
+        if (muteDuration) muteDuration.classList.toggle('d-none', muted);
+        const muteInfo = document.getElementById('detailMuteInfo');
+        if (muteInfo) {
+            if (muted) {
+                muteInfo.classList.remove('d-none');
+                muteInfo.innerText = dev.muted_until
+                    ? ('Alerts muted until ' + new Date(dev.muted_until).toLocaleString() + ' \u2014 status changes and alert history continue normally.')
+                    : 'Alerts muted until unmuted \u2014 status changes and alert history continue normally.';
+            } else {
+                muteInfo.classList.add('d-none');
+                muteInfo.innerText = '';
+            }
+        }
+        const muteBadge = document.getElementById('detailMuteBadge');
+        if (muteBadge) muteBadge.classList.toggle('d-none', !muted);
+    }
+
     function showDeviceDetails(dev, pushCurrent) {
         if (pushCurrent && window.currentOpenDevice && window.currentOpenDevice.id !== dev.id) {
             _detailHistory.push(window.currentOpenDevice);
@@ -1956,6 +1999,9 @@
             toggleBtn.classList.remove('btn-outline-success', 'btn-outline-warning');
             toggleBtn.classList.add(!dev.enabled ? 'btn-outline-success' : 'btn-outline-warning');
         }
+        const muteDuration = document.getElementById('muteDuration');
+        if (muteDuration) muteDuration.value = '0';
+        renderDetailMuteState(dev);
 
         window.fetchVitals(dev.id, '24h');
         const editName = document.getElementById('editName'); if (editName) editName.value = dev.name;
@@ -1986,7 +2032,7 @@
             f.disabled = detailReadonly;
         });
         // Hide the configuration form and lock-gated actions entirely when locked
-        ['deviceConfigSection', 'deviceConfigActions', 'btnRefreshSnmp', 'btnRefreshApClients', 'btnRefreshLldp'].forEach(id => {
+        ['deviceConfigSection', 'deviceConfigActions', 'btnToggleMute', 'btnRefreshSnmp', 'btnRefreshApClients', 'btnRefreshLldp'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.classList.toggle('d-none', detailReadonly);
         });
@@ -2310,8 +2356,70 @@
                 btn.className = !dev.enabled ? 'btn btn-outline-success w-100 py-2' : 'btn btn-outline-warning w-100 py-2';
                 btn.disabled = false;
             });
+        } else if (e.target && e.target.id === 'btnToggleMute') {
+            const dev = window.currentOpenDevice;
+            if (!dev) return;
+            const btn = e.target;
+            const wasMuted = !!dev.muted;
+            const updateBody = { muted: !wasMuted };
+            if (!wasMuted) {
+                const durationEl = document.getElementById('muteDuration');
+                const durationVal = durationEl ? durationEl.value : '0';
+                const durationMs = {
+                    '1h': 60 * 60 * 1000,
+                    '8h': 8 * 60 * 60 * 1000,
+                    '24h': 24 * 60 * 60 * 1000,
+                    '7d': 7 * 24 * 60 * 60 * 1000
+                }[durationVal];
+                if (durationMs) updateBody.muted_until = new Date(Date.now() + durationMs).toISOString();
+            }
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Saving...';
+            authFetch(`/api/devices/${dev.id}`, {
+                method: 'PUT',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(updateBody)
+            }).then(r => {
+                if (!r.ok) throw new Error('Failed to update alert mute state');
+                return r.json();
+            }).then(res => {
+                dev.muted = !!res.muted;
+                dev.muted_until = res.muted_until || null;
+                btn.disabled = false;
+                renderDetailMuteState(dev);
+                triggerRefresh(false);
+            }).catch(e => {
+                showErrorToast(e.message);
+                btn.disabled = false;
+                renderDetailMuteState(dev);
+            });
         }
     });
+
+    // Toggle a device's alarm mute directly from the device table row icon.
+    window.toggleDeviceMute = function(deviceId, currentlyMuted, el) {
+        const id = parseInt(deviceId, 10);
+        if (!Number.isFinite(id)) return;
+        if (el) el.style.pointerEvents = 'none';
+        authFetch(`/api/devices/${id}`, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ muted: !currentlyMuted })
+        }).then(r => {
+            if (!r.ok) throw new Error('Failed to update alert mute state');
+            return r.json();
+        }).then(res => {
+            if (window.currentOpenDevice && window.currentOpenDevice.id === id) {
+                window.currentOpenDevice.muted = !!res.muted;
+                window.currentOpenDevice.muted_until = res.muted_until || null;
+                renderDetailMuteState(window.currentOpenDevice);
+            }
+            triggerRefresh(false);
+        }).catch(e => {
+            if (el) el.style.pointerEvents = '';
+            showErrorToast(e.message);
+        });
+    };
 
     // =========================================================
     // Delete Device
@@ -2556,6 +2664,13 @@
                     break;
                 case 'delete-device':
                     window.deleteDevice(target.getAttribute('data-id'));
+                    break;
+                case 'toggle-mute':
+                    window.toggleDeviceMute(
+                        target.getAttribute('data-id'),
+                        target.getAttribute('data-muted') === '1',
+                        target
+                    );
                     break;
                 case 'view-report':
                     window.currentReportDeviceFilterId = target.getAttribute('data-device-id');

@@ -135,6 +135,68 @@ async def test_load_from_db_maps_status_without_loading_large_text(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_load_and_refresh_sync_mute_fields(tmp_path):
+    engine, session_factory = await _make_cache_db(tmp_path)
+    try:
+        until = datetime(2027, 1, 2, 12, 0, 0)
+        async with session_factory() as session:
+            muted = Device(
+                name="Flap", ip_address="10.0.0.1", device_type="Access Point",
+                check_interval=60, enabled=True, alerts_muted=True, muted_until=until,
+            )
+            plain = Device(
+                name="Plain", ip_address="10.0.0.2", device_type="Switch",
+                check_interval=60, enabled=True,
+            )
+            session.add_all([muted, plain])
+            await session.commit()
+            muted_id, plain_id = muted.id, plain.id
+
+        cache = DeviceCache()
+        with patch("database.session.async_session", session_factory):
+            await cache.load_from_db()
+
+        cached_muted = await cache.get_device(muted_id)
+        assert cached_muted.alerts_muted is True
+        assert cached_muted.muted_until == until
+        cached_plain = await cache.get_device(plain_id)
+        assert cached_plain.alerts_muted is False
+        assert cached_plain.muted_until is None
+
+        # Metadata refresh flips mute state on existing devices and picks it
+        # up for newly added devices.
+        async with session_factory() as session:
+            db_muted = await session.get(Device, muted_id)
+            db_muted.alerts_muted = False
+            db_muted.muted_until = None
+            db_plain = await session.get(Device, plain_id)
+            db_plain.alerts_muted = True
+            db_plain.muted_until = until
+            added = Device(
+                name="Added", ip_address="10.0.0.3", device_type="Access Point",
+                check_interval=60, enabled=True, alerts_muted=True,
+            )
+            session.add(added)
+            await session.commit()
+            added_id = added.id
+
+        with patch("database.session.async_session", session_factory):
+            await cache.refresh_from_db()
+
+        cached_muted = await cache.get_device(muted_id)
+        assert cached_muted.alerts_muted is False
+        assert cached_muted.muted_until is None
+        cached_plain = await cache.get_device(plain_id)
+        assert cached_plain.alerts_muted is True
+        assert cached_plain.muted_until == until
+        cached_added = await cache.get_device(added_id)
+        assert cached_added.alerts_muted is True
+        assert cached_added.muted_until is None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_refresh_from_db_updates_metadata_keeps_live_status_and_adds_new(tmp_path):
     engine, session_factory = await _make_cache_db(tmp_path)
     try:

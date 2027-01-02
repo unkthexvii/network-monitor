@@ -53,7 +53,7 @@ async def init_db():
         "remark", "snmp_version", "snmp_community", "snmp_v3_user",
         "snmp_v3_auth", "snmp_v3_priv", "site", "location", "rack",
         "vendor", "model", "wlc_device_id", "ap_mac", "ap_ethernet_mac",
-        "ap_group", "created_at", "updated_at",
+        "ap_group", "alerts_muted", "muted_until", "created_at", "updated_at",
     }
     _ALLOWED_STATUS_COLS = {
         "last_seen", "offline_since", "sys_name", "sys_contact",
@@ -85,6 +85,8 @@ async def init_db():
         "ap_mac VARCHAR",
         "ap_ethernet_mac VARCHAR",
         "ap_group VARCHAR",
+        "alerts_muted BOOLEAN DEFAULT 0",
+        "muted_until DATETIME",
         "created_at DATETIME",
         "updated_at DATETIME"
     ]

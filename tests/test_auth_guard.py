@@ -217,6 +217,40 @@ async def test_refresh_all_get_allowed_when_authenticated_and_unlocked():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "method,path",
+    [
+        ("PUT", "/api/devices/9"),
+    ],
+)
+async def test_device_update_including_mute_is_auth_guarded(method, path):
+    """Muting/unmuting goes through PUT /api/devices/{id} and must stay a
+    mutating, authenticated action (blocked in read-only mode)."""
+    called = []
+    token = main.session_store.create()
+    try:
+        request = _make_request(method, path, headers={"Authorization": f"Bearer {token}"})
+        with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=True)):
+            response = await main.auth_guard(request, _call_next_ok(called))
+        assert response.status_code == 403
+        assert called == []
+
+        request = _make_request(method, path)
+        with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=False)):
+            response = await main.auth_guard(request, _call_next_ok(called))
+        assert response.status_code == 401
+        assert called == []
+
+        request = _make_request(method, path, headers={"Authorization": f"Bearer {token}"})
+        with patch.object(main, "get_readonly_from_db", new=AsyncMock(return_value=False)):
+            response = await main.auth_guard(request, _call_next_ok(called))
+        assert response == "ok"
+        assert called == [method]
+    finally:
+        main.session_store.revoke(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "path",
     [
         "/api/devices/wlc/aps",

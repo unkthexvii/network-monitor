@@ -807,7 +807,12 @@
         <div class="offcanvas-header border-bottom" style="border-color: #222 !important; padding: 20px 24px;">
             <div>
                 <h5 class="offcanvas-title fw-bold text-white mb-1" id="detailDeviceName">Device Name</h5>
-                <span class="badge bg-transparent border border-secondary text-secondary" style="font-weight: 500;" id="detailDeviceBadge"></span>
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                    <span class="badge bg-transparent border border-secondary text-secondary" style="font-weight: 500;" id="detailDeviceBadge"></span>
+                    <span class="badge bg-transparent border border-warning text-warning d-none" id="detailMuteBadge" style="font-weight: 500;" title="Audible alarms are muted for this device. Status changes, alert history and the wall display continue normally.">
+                        <i class="bi bi-volume-mute me-1"></i>MUTED
+                    </span>
+                </div>
             </div>
             <button type="button" class="btn-close btn-close-white shadow-none" data-bs-dismiss="offcanvas" aria-label="Close"></button>
         </div>
@@ -1048,7 +1053,16 @@
                 <button type="button" id="btnSaveConfig" class="btn btn-primary w-100 mb-2 py-2" style="border-radius: 6px;">Save Configuration</button>
                 <div class="d-flex gap-2">
                     <button type="button" id="btnToggleMonitoring" class="btn btn-outline-warning w-100 py-2" style="border-radius: 6px;">Pause Monitoring</button>
+                    <button type="button" id="btnToggleMute" class="btn btn-outline-secondary w-100 py-2" style="border-radius: 6px;" title="Silence audible alarms for this device only. Monitoring and alert history continue."><i class="bi bi-volume-mute me-1"></i>Mute Alerts</button>
                 </div>
+                <select id="muteDuration" class="form-select form-select-sm bg-transparent text-secondary border-secondary shadow-none mt-2" style="border-color: #333 !important; font-size: 0.78rem;" aria-label="Mute duration" title="How long audible alarms should be muted for this device">
+                    <option value="0" style="background: #1a1a1a;">Mute until unmuted</option>
+                    <option value="1h" style="background: #1a1a1a;">Mute for 1 hour</option>
+                    <option value="8h" style="background: #1a1a1a;">Mute for 8 hours</option>
+                    <option value="24h" style="background: #1a1a1a;">Mute for 24 hours</option>
+                    <option value="7d" style="background: #1a1a1a;">Mute for 7 days</option>
+                </select>
+                <div id="detailMuteInfo" class="text-warning mt-2 d-none" style="font-size: 0.75rem; line-height: 1.4;"></div>
             </div>
         </div>
     </div>

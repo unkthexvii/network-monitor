@@ -26,6 +26,8 @@ class CachedDevice:
     ip_address: str
     check_interval: int
     enabled: int
+    alerts_muted: bool = False
+    muted_until: Optional[datetime] = None
     latency_threshold_ms: float = 200.0
     packet_loss_threshold: float = 0.20
     # Live status fields (mirrors DeviceStatus table)
@@ -79,6 +81,8 @@ class DeviceCache:
                         Device.ip_address,
                         Device.check_interval,
                         Device.enabled,
+                        Device.alerts_muted,
+                        Device.muted_until,
                         Device.latency_threshold_ms,
                         Device.packet_loss_threshold,
                         DeviceStatus.status,
@@ -103,6 +107,8 @@ class DeviceCache:
                         ip_address=row["ip_address"],
                         check_interval=interval if interval and interval > 0 else 60,
                         enabled=row["enabled"],
+                        alerts_muted=bool(row["alerts_muted"]),
+                        muted_until=row["muted_until"],
                         latency_threshold_ms=row["latency_threshold_ms"] or 200.0,
                         packet_loss_threshold=row["packet_loss_threshold"] or 0.20,
                     )
@@ -141,6 +147,8 @@ class DeviceCache:
                     Device.ip_address,
                     Device.check_interval,
                     Device.enabled,
+                    Device.alerts_muted,
+                    Device.muted_until,
                     Device.latency_threshold_ms,
                     Device.packet_loss_threshold,
                 )
@@ -159,6 +167,8 @@ class DeviceCache:
                         cached.ip_address = row["ip_address"]
                         cached.check_interval = interval if interval and interval > 0 else 60
                         cached.enabled = row["enabled"]
+                        cached.alerts_muted = bool(row["alerts_muted"])
+                        cached.muted_until = row["muted_until"]
                         cached.latency_threshold_ms = row["latency_threshold_ms"] or 200.0
                         cached.packet_loss_threshold = row["packet_loss_threshold"] or 0.20
                     else:
@@ -185,6 +195,8 @@ class DeviceCache:
                             ip_address=row["ip_address"],
                             check_interval=interval if interval and interval > 0 else 60,
                             enabled=row["enabled"],
+                            alerts_muted=bool(row["alerts_muted"]),
+                            muted_until=row["muted_until"],
                             latency_threshold_ms=row["latency_threshold_ms"] or 200.0,
                             packet_loss_threshold=row["packet_loss_threshold"] or 0.20,
                         )

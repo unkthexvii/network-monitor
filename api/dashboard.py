@@ -6,6 +6,7 @@ from datetime import timezone, datetime, timedelta
 
 from database.session import get_db
 from database.models import Device, DeviceStatus, Alert
+from core.alert_engine import is_mute_active
 from core.pagination import paginate
 import logging
 
@@ -61,14 +62,20 @@ async def get_recent_events(
     Returns all recent alerts for the event feed within the last 24 hours, using server-side pagination.
     """
     last_24h = datetime.now(timezone.utc) - timedelta(hours=24)
-    stmt = select(Alert, Device.name, Device.ip_address, Device.remark).join(Device, Alert.device_id == Device.id).where(
+    stmt = select(
+        Alert, Device.name, Device.ip_address, Device.remark,
+        Device.alerts_muted, Device.muted_until,
+    ).join(Device, Alert.device_id == Device.id).where(
         Alert.created_at >= last_24h, 
         Alert.alert_type != "INITIALIZED"
     ).order_by(desc(Alert.created_at))
+    # Current mute state of the device (for the muted marker in event feeds;
+    # mute never hides events from this feed).
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     
     def transformer(result):
         events = []
-        for alert, dev_name, dev_ip, dev_remark in result:
+        for alert, dev_name, dev_ip, dev_remark, dev_muted, dev_muted_until in result:
             events.append({
                 "id": alert.id,
                 "device_id": alert.device_id,
@@ -77,6 +84,7 @@ async def get_recent_events(
                 "remark": dev_remark,
                 "alert_type": alert.alert_type,
                 "message": alert.message,
+                "muted": is_mute_active(dev_muted, dev_muted_until, now=now_utc),
                 "timestamp": alert.created_at.replace(tzinfo=timezone.utc).isoformat() if alert.created_at else None
             })
         return events

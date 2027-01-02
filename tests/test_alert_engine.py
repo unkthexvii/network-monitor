@@ -118,6 +118,7 @@ async def test_notify_state_change_with_callback():
     assert data["remark"] == "Core rack"
     assert data["status"] == "OFFLINE"
     assert "went OFFLINE" in data["message"]
+    assert data["muted"] is False
     assert "timestamp" in data
 
 
@@ -142,3 +143,4 @@ async def test_notify_state_change_tolerates_missing_optional_fields():
     assert data["device_id"] == 7
     assert data["device_type"] is None
     assert data["remark"] is None
+    assert data["muted"] is False
